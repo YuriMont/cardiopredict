@@ -35,10 +35,13 @@ O agente atua como Engenheiro de Software Sênior e Especialista em Inteligênci
 ## 3. Protocolo Obrigatório de Validação (Linter & Typecheck)
 
 > [!CAUTION]
-> **REGRA INVIOLÁVEL PARA O AGENTE**:
-> Antes de concluir qualquer tarefa ou entregar alterações de código ao usuário, o agente DEVE EXECUTAR OBRIGATORIAMENTE a verificação de tipos e o linter. O agente **NÃO ESTÁ AUTORIZADO** a finalizar a resposta com sucesso caso existam erros no `ruff` ou no `pyright`.
+> **REGRA DE EXECUÇÃO CONDICIONAL PARA O AGENTE**:
+> O linter e o typecheck (especialmente o **`pyright`**) **SÓ DEVEM SER EXECUTADOS quando houver edição, criação ou modificação em arquivos Python (`.py`)**. 
+> Se a tarefa envolver apenas documentação (ex.: `.md`), respostas explicativas, arquivos de configuração não-Python ou consultas ao banco sem alteração de arquivos `.py`, a execução do linter e typecheck **NÃO É NECESSÁRIA**.
+>
+> Contudo, **sempre que qualquer arquivo `.py` for editado ou criado**, o agente **DEVE EXECUTAR OBRIGATORIAMENTE tanto o linter (`ruff`) quanto o verificador de tipos (`pyright`)** antes de entregar a resposta ao usuário. O agente **NÃO ESTÁ AUTORIZADO** a finalizar a resposta com sucesso caso existam erros no `ruff` ou no `pyright`.
 
-Sempre execute e garanta saída limpa (0 erros) com os seguintes comandos:
+Quando qualquer arquivo `.py` for modificado, execute obrigatoriamente a tríade de comandos abaixo e garanta saída limpa (0 erros, 0 avisos impeditivos):
 
 ```bash
 # 1. Verificação e correção de estilo e linting
@@ -47,11 +50,11 @@ uv run ruff check .
 # 2. Verificação de formatação
 uv run ruff format --check .
 
-# 3. Verificação estática de tipos
+# 3. Verificação estática de tipos (OBRIGATÓRIO em toda edição de .py)
 uv run pyright
 ```
 
-Se algum erro for reportado, corrija-o imediatamente antes de comunicar a conclusão ao usuário.
+Se qualquer erro for reportado pelo `pyright` ou `ruff` após modificar arquivos `.py`, corrija-o imediatamente no código antes de comunicar a conclusão ao usuário.
 
 ### 3.1. Hooks Git e Padronização de Commits (Pre-Commit & Commitizen)
 * **Validação via Git Hooks**: Para executar a suíte completa de hooks configurada no `.pre-commit-config.yaml`:
@@ -78,7 +81,7 @@ O repositório disponibiliza as seguintes habilidades (`skills`) em `.agents/ski
 * **[grill-me](.agents/skills/grill-me/SKILL.md)**:
   * *Quando usar*: Quando houver decisões ambíguas de arquitetura clínica ou modelagem, entrevistando interativamente o usuário para alinhar requisitos.
 * **[agent-browser](.agents/skills/agent-browser/SKILL.md)** / **[browser-use](.agents/skills/browser-use/SKILL.md)**:
-  * *Quando usar*: Para validação de interface do dashboard em Streamlit (`src/dashboard.py`), inspeção visual de componentes e testes E2E.
+  * *Quando usar*: Para validação de interface do dashboard em Streamlit (`src/visualization/dashboard.py`), inspeção visual de componentes e testes E2E.
 * **[find-skills](.agents/skills/find-skills/SKILL.md)**:
   * *Quando usar*: Caso o usuário ou o agente precise estender os recursos com novas ferramentas especializadas.
 * **[belt](.agents/skills/belt/SKILL.md)** & **[web-search](.agents/skills/web-search/SKILL.md)**:

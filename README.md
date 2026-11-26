@@ -8,6 +8,11 @@ Servidor de Inteligência Artificial e pipeline de processamento de biossinais p
 
 O **CardioPredict Server** foi projetado para atuar como o núcleo analítico de processamento e classificação de exames de eletrocardiograma de 12 derivações. Utilizando arquiteturas de aprendizado profundo (Deep Learning 1D), o sistema é capaz de identificar simultaneamente múltiplas patologias cardíacas (infartos, bloqueios de condução, hipertrofias ventriculares, arritmias e alterações isquêmicas de repolarização) em registros com taxa de amostragem padronizada de 500 Hz.
 
+> [!TIP]
+> 🎓 **Novo no projeto ou na área de cardiologia?**  
+> Leia o nosso **[Guia do Iniciante (CardioPredict em Português Claro)](docs/guia_iniciante.md)** para entender os conceitos de ECG (a analogia das 12 câmeras, o motivo dos filtros e as 30 doenças) de forma visual e simples!  
+> Para navegar pelo sistema pelo terminal, execute simplesmente: `uv run python main.py`.
+
 ### Principais Destaques:
 * **Abordagem Multilabel Realista**: Predição simultânea de múltiplos diagnósticos por exame utilizando saídas com `Sigmoid` e função de perda `BCEWithLogitsLoss` ponderada (`pos_weight`).
 * **Bases de Dados Globais Unificadas**: Mais de **820 mil exames de ECG** e **180 mil pacientes** integrados das bases MIMIC-IV-ECG (EUA) e PTB-XL (Alemanha).
@@ -69,7 +74,7 @@ uv sync
 Para consolidar os metadados dos CSVs das bases MIMIC-IV-ECG e PTB-XL no banco DuckDB:
 
 ```bash
-uv run python src/database.py
+uv run python src/data/database.py
 ```
 *O processo leva ~25 segundos e cria o arquivo indexado `data/cardiopredict.duckdb`.*
 
@@ -77,14 +82,14 @@ uv run python src/database.py
 Para inicializar o painel interativo de análise dos traçados e distribuição diagnóstica:
 
 ```bash
-uv run streamlit run src/dashboard.py
+uv run streamlit run src/visualization/dashboard.py
 ```
 
 ### 5. Inspeção de Exame com Sinais WFDB
 Para visualizar graficamente as 12 derivações de um paciente específico:
 
 ```bash
-uv run python src/visualise_patient.py
+uv run python src/visualization/plot_patient.py
 ```
 
 ---

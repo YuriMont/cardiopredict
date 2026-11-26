@@ -60,7 +60,7 @@ flowchart TD
 Os metadados tabulares e diagnósticos de ambas as bases são consolidados em um banco colunar embutido de altíssimo desempenho: `data/cardiopredict.duckdb`.
 
 * **Módulo responsável**: [`src/data/database.py`](file:///home/yuri-monteiro/Documentos/projetos/cadiopredict20/server/src/data/database.py)
-* **Script de migração**: `python src/database.py`
+* **Script de migração**: `python src/data/database.py`
 
 ### Principais Tabelas Relacionais:
 1. `patients`: Cadastro unificado dos pacientes (`patient_uid`, sexo, idade calculada no exame).
@@ -257,7 +257,7 @@ Abaixo está o roteiro operacional para executar e reproduzir cada etapa do pipe
 ### 1. Migração dos Metadados para DuckDB
 Consolida os arquivos CSV das bases MIMIC-IV-ECG e PTB-XL na base DuckDB:
 ```bash
-uv run python src/database.py
+uv run python src/data/database.py
 ```
 
 ### 2. Execução da Auditoria de Integridade e Limites Fisiológicos
