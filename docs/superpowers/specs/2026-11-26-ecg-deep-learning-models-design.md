@@ -69,6 +69,26 @@ Todas as 4 redes compartilham estritamente a mesma assinatura:
 * **Cabeça de Classificação**: `Linear(256, 30)`.
 * **Total de parâmetros estimado**: ~750 mil parâmetros.
 
+#### 3.1.1. Justificativa Fisiológica, Matemática e Computacional dos Hiperparâmetros:
+1. **`pool_size = 100` (Redução para 100 marcos temporais):**
+   * *Fundamento Fisiológico:* Em um exame de 10 segundos a 500 Hz (5.000 pontos), 100 pontos equivalem a uma taxa efetiva de **10 Hz (1 ponto a cada 100 ms)**. Em repouso, o ciclo cardíaco adulto (60-100 bpm) dura 600-1.000 ms (6 a 10 pontos por batimento). Essa resolução retém o envelope do sinal, a cadência rítmica, intervalos macroscópicos e arritmias (taquicardia, bradicardia, pausas e fibrilação atrial).
+   * *Fundamento Dimensional:* Evita a explosão paramétrica de um *flatten* ingênuo ($12 \times 5.000 = 60.000$ entradas $\to$ 30M+ pesos na 1ª camada) e evita o colapso de sinal de um pooling excessivo (`pool_size=10`), mantendo uma entrada compacta e informativa de $1.200$ features ($12 \times 100$).
+2. **Funil Oculto `(512, 256)` (Teoria do Gargalo de Informação):**
+   * A transição suave $1.200 \to 512 \to 256 \to 30$ reduz progressivamente a dimensionalidade sem cortes abruptos que destruiriam sinais de patologias raras.
+   * A camada de 512 correlaciona derivações vizinhas (ex.: derivações inferiores D2, D3, aVF vs. precordiais V1-V6). A camada de 256 sintetiza padrões sindrômicos (ex.: isquemia miocárdica vs. sobrecargas cavitárias).
+3. **Função de Ativação `GELU` (vs. `ReLU`):**
+   * Em biossinais de ECG, tensões negativas carregam peso diagnóstico crucial: ondas Q patológicas de necrose transmural, infradesnivelamento de ST e ondas T invertidas.
+   * O `ReLU` tradicional zera qualquer valor $\le 0$ gerando o problema de *dying neurons*. O `GELU` possui curvatura suave e não-nula para valores negativos moderados, permitindo que gradientes de depressões isquêmicas continuem fluindo.
+4. **`BatchNorm1d` em cada Bloco Denso:**
+   * A amplitude absoluta do ECG varia biologicamente: pacientes com Hipertrofia Ventricular Esquerda (LVH) têm voltagens gigantescas (> 2,5 mV), enquanto pacientes idosos ou obesos têm baixa voltagem generalizada (< 0,5 mV).
+   * O `BatchNorm1d` mitiga o *internal covariate shift*, desacoplando o aprendizado das discrepâncias anatômicas de espessura torácica entre pacientes.
+5. **Dropout Progressivo (`0.3` $\to$ `0.2`):**
+   * A primeira camada linear ($1.200 \times 512 = 614.400$ pesos) concentra 82% dos parâmetros da rede, sendo a mais vulnerável a memorizar ruídos pontuais. O dropout de 30% quebra a coadaptação de neurônios.
+   * A segunda camada, operando em espaço latente comprimido (256 neurônios), usa dropout de 20% para manter a densidade dos conceitos patológicos.
+6. **Saída Linear sem `Sigmoid` (Logits):**
+   * O critério `torch.nn.BCEWithLogitsLoss` combina `Sigmoid` com *Binary Cross Entropy* via truque numérico *Log-Sum-Exp* ($\log(\sigma(x)) = -\log(1 + e^{-x})$).
+   * Retornar logits puros garante estabilidade de ponto flutuante, prevenindo saturação precoce de gradientes ou valores `NaN`/`Inf`.
+
 ### 3.2. `ECGResNet1D` (Padrão Convolucional ResNet-34/1D Adaptada)
 * **Entrada**: `(B, 12, 5000)`.
 * **Stem Inicial**: `Conv1d(12, 64, kernel_size=15, stride=2, padding=7)` + `BatchNorm1d` + `ReLU` + `MaxPool1d(3, stride=2)`.

@@ -9,7 +9,7 @@ Este documento descreve detalhadamente a arquitetura, as regras fisiológicas, o
 O pipeline unifica mais de **820 mil exames de ECG de 12 derivações** provenientes de duas das maiores bases hospitalares mundiais (**MIMIC-IV-ECG** dos EUA e **PTB-XL** da Alemanha). Ele resolve três desafios fundamentais de bioinformática e deep learning:
 1. **Heterogeneidade de Dados**: Fusão de laudos de texto livre não estruturados (MIMIC) com vocabulário formal SCP-ECG (PTB-XL).
 2. **Qualidade e Calibração Fisiológica**: Padronização física em milivolts (mV), alinhamento temporal em 500 Hz (5.000 amostras), ordenação anatômica das 12 derivações e filtragem digital de ruídos.
-3. **Eficiência de I/O e Escala**: Substituição de centenas de milhares de arquivos soltos por contêineres HDF5 particionados com compressão rápida LZF, permitindo acesso aleatório $O(1)$ para treinamento em PyTorch.
+3. **Eficiência de I/O e Escala**: Substituição de centenas de milhares de arquivos soltos por contêineres HDF5 particionados em formato compacto (`float16` padrão ou `int16` escalado com `lzf` + `shuffle`) e `chunks=(1, 5000, 12)`, garantindo acesso aleatório $O(1)$ ultrarrápido para treinamento em PyTorch.
 
 ### Diagrama de Fluxo Ponta a Ponta
 
@@ -218,16 +218,23 @@ O treinamento de redes neurais profundas em biossinais exige uma taxa de transfe
 Salvar 820.000 arquivos individuais soltos causaria esgotamento da tabela de metadados (*inodes*) do sistema de arquivos Linux, fragmentação em disco e degradação drástica na velocidade de leitura durante o *shuffle* de lotes.
 
 ### Arquitetura dos Contêineres HDF5:
-O exporter multiprocesso gera três arquivos compactados em `data/processed/`:
+O exporter multiprocesso gera três arquivos em `data/processed/`:
 1. `train.h5`
 2. `val.h5`
 3. `test.h5`
 
 Dentro de cada contêiner HDF5, os seguintes *datasets* residem de forma sincronizada pelo mesmo índice inteiro:
-* `signals`: Tensor de dimensões $(N, 5000, 12)$ do tipo `float32`, armazenado em *chunks* de $(128, 5000, 12)$ com algoritmo de compressão rápida `lzf`.
+* `signals`: Tensor de dimensões $(N, 5000, 12)$ em **`float16`** por padrão (`chunks=(1, 5000, 12)`, sem compressão, **~89 GiB** totais com SNR de 73,7 dB), com suporte opcional a **`int16` escalado (1 µV) + `lzf` + `shuffle`** (**~57 GiB** totais) ou `float32`.
 * `labels`: Matriz binária $(N, 30)$ do tipo `float32`.
 * `weights`: Matriz de confiança clínica $(N, 30)$ do tipo `float32`.
 * `ecg_uids`: Vetor de identificadores únicos $(N)$ em strings ASCII codificadas.
+* **Metadados de cabeçalho (`attrs`)**: `pos_weights`, `target_classes` e `signal_scale` (`1.0` para `float16`/`float32`; `1000.0` para `int16`).
+
+### Otimizações de Performance na Exportação (~10x+ mais rápido):
+* **Leitor Binário Rápido WFDB Formato 16 (`load_raw_signal_fast`)**: lê `.hea`/`.dat` diretamente em NumPy (`np.fromfile`) com fallback automático para `wfdb.rdrecord` em formatos não padronizados (**~13x mais rápido**, diferença numérica máxima `2.38e-07` mV).
+* **Cache de Filtros SOS (`@lru_cache`)**: evita recalcular `butter`, `iirnotch` e `tf2sos` para cada um dos ~800 mil exames, preservando os 4 estágios `sosfiltfilt` separados para total estabilidade numérica.
+* **Multiprocessamento Persistente Produtor-Consumidor**: `ProcessPoolExecutor` criado uma única vez fora do loop (padrão: `CPUs - 2` processos, com `OMP/OPENBLAS_NUM_THREADS=1` nos workers), despachando blocos de 64 exames em paralelo enquanto a thread principal grava lotes de 2.048 exames no HDF5 (com cache de chunks de 64 MB).
+* **Bulk Update no DuckDB**: atualização final de `hdf5_index` e `is_signal_valid` via `UPDATE ... FROM` vetorizado (~1–2 segundos para 600k+ registros, em vez de `executemany` linha a linha).
 
 ---
 
@@ -239,7 +246,8 @@ Para conectar os contêineres HDF5 às arquiteturas de aprendizado profundo (Res
 
 ### Características do `CardioECGDataset`:
 * **Abertura Sob Demanda (*Lazy Initialization*)**: Evita travamentos de *fork* e conflitos de *file descriptor* quando o PyTorch utiliza múltiplos processos de leitura (`num_workers > 0`).
-* **Complexidade $O(1)$ de Acesso**: Leitura direta por índice na fatia do HDF5 sem necessidade de desserializar arquivos intermediários.
+* **Complexidade $O(1)$ de Acesso**: Leitura direta por índice em `chunks=(1, 5000, 12)` sem desserialização redundante nem leitura de exames vizinhos.
+* **Decodificação Transparente para `float32` em mV**: Converte automaticamente sinais armazenados em `float16` ou `int16` (aplicando `signal_scale` do cabeçalho HDF5) para `torch.float32` em milivolts antes da entrada na rede.
 * **Formato de Entrada Adaptado (Channels-First)**: Retorna o tensor de sinal transposto para `(12, 5000)` (onde 12 são os canais anatômicos e 5000 as etapas temporais), formato canônico consumido pelas camadas convolucionais 1D e SSMs.
 * **Normalização Z-Score Opcional (`standardize=True`)**: Permite normalização por derivação `(x - mean) / (std + 1e-6)` ou global para estabilização de gradientes em camadas densas e mecanismos de atenção.
 * **Balanceamento Automático (`dataset.pos_weights`)**: Fornece o vetor de pesos positivos pré-calculado no contêiner HDF5 para parametrização direta de `torch.nn.BCEWithLogitsLoss(pos_weight=...)`.
@@ -275,11 +283,17 @@ uv run python src/data/labels.py
 ### 4. Exportação Multiprocesso dos Sinais para HDF5
 Aplica a filtragem digital em lote e grava os arquivos `train.h5`, `val.h5` e `test.h5`:
 ```bash
-# Exportar uma amostra de teste (ex.: 500 exames por partição)
-uv run python src/data/exporter_h5.py --limit-per-split 500
+# Exportar uma amostra rápida de teste (ex.: 500 exames por partição)
+uv run python src/data/exporter_h5.py --split all --limit 500
 
-# Exportar a totalidade dos exames válidos com todos os núcleos da CPU
-uv run python src/data/exporter_h5.py --workers 8 --chunk-size 128
+# Exportação recomendada (padrão: float16, chunk=1, ~89 GiB totais, máxima velocidade no export e no treino)
+uv run python src/data/exporter_h5.py --split all
+
+# Exportação de menor tamanho em disco (~57 GiB totais, resolução clínica uniforme de 1 µV)
+uv run python src/data/exporter_h5.py --split all --dtype int16 --compression lzf --shuffle
+
+# Exportação em float32 (compatibilidade máxima bruta, ~179 GiB totais)
+uv run python src/data/exporter_h5.py --split all --dtype float32
 ```
 
 ### 5. Execução dos Testes Automatizados

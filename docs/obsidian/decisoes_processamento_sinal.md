@@ -142,6 +142,25 @@ O filtro passa-baixa de 45 Hz e o filtro Notch duplo trabalham em sinergia compl
 - Treinar uma função `BCEWithLogitsLoss` clássica sem ponderação induz o modelo a predizer sempre zero para as classes raras, obtendo alta acurácia global artificial mas acurácia diagnóstica nula nas emergências.
 
 ### 9.2. A Decisão de Pré-Cálculo de Pesos no HDF5
-- O módulo [`src/data/exporter_h5.py`](./src/data/exporter_h5.py) calcula a razão de balanceamento para cada uma das 30 classes na partição:
+- O módulo [`src/data/exporter_h5.py`](../../src/data/exporter_h5.py) acumula incrementalmente as contagens positivas durante a exportação e calcula a razão de balanceamento para cada uma das 30 classes na partição:
   $$\text{pos\_weight}_c = \frac{N_{\text{neg}, c}}{\max(N_{\text{pos}, c}, 1)}$$
 - Esse vetor é gravado como metadado direto no cabeçalho do arquivo HDF5 (`f.attrs["pos_weights"]`) e disponibilizado na propriedade `dataset.pos_weights`, permitindo que os scripts de treino inicializem instantaneamente a função de perda ponderada sem custo de varredura prévia do disco.
+
+---
+
+## 10. Otimizações de Desempenho em Larga Escala (~800 Mil Exames)
+
+Para processar e exportar quase 800 mil exames de ECG em minutos (em vez de horas) sem sacrificar a fidelidade matemática da filtragem digital, o pipeline aplica cinco otimizações coordenadas em [`src/processing/signal.py`](../../src/processing/signal.py) e [`src/data/exporter_h5.py`](../../src/data/exporter_h5.py):
+
+1. **Leitor Binário Rápido para WFDB Formato 16 (`load_raw_signal_fast`):**
+   - Tanto o MIMIC-IV-ECG quanto o PTB-XL armazenam seus traçados no formato binário WFDB `16` (`int16` little-endian intercalado com sentinela `-32768` para amostras inválidas).
+   - A leitura direta do `.hea` e do `.dat` via `np.fromfile` reduz o tempo de carregamento de **`7,04 ms` → `0,53 ms/exame` (~13x mais rápido)**, com **fallback automático para `wfdb.rdrecord`** em qualquer formato atípico e diferença numérica máxima validada de **`2,38e-07 mV`**.
+2. **Cache de Coeficientes de Filtros SOS (`@lru_cache`) e Estabilidade Numérica:**
+   - Os coeficientes de `butter()` (passa-alta e passa-baixa) e `iirnotch()` + `tf2sos()` (50 Hz e 60 Hz) dependem apenas da frequência de amostragem e são cacheados em memória (`_get_highpass_sos`, `_get_notch_sos`, `_get_lowpass_sos`).
+   - Os 4 estágios `sosfiltfilt` são mantidos **separados** (e não concatenados em um único SOS) para evitar instabilidade numérica de inicialização nas bordas devido ao polo próximo de $z=1$ do passa-alta de 0,5 Hz.
+3. **Caminho Rápido de Validação e Sem Alocações Intermediárias:**
+   - `interpolate_missing_and_validate` utiliza um fast-path vetorizado (`np.isfinite(signal).all()`) para os >99% de exames íntegros, evitando cópias e loops por derivação.
+   - Na exportação em lote (`return_intermediates=False`), evita-se alocar o dicionário de diagnóstico e conversões intermediárias redundantes para `float32`.
+4. **Multiprocessamento Persistente Produtor-Consumidor (`ProcessPoolExecutor`):**
+   - Substitui `ThreadPoolExecutor` (limitado pelo GIL do Python) por um pool persistente de processos (`CPUs - 2` workers, com `OMP/OPENBLAS_NUM_THREADS=1` para evitar contenção de threads BLAS), processando blocos de 64 exames em paralelo enquanto o processo principal grava lotes consolidados de 2.048 exames no HDF5.
+   - Em conjunto com a remoção da compressão `lzf` no padrão `float16` e atualização final via **bulk `UPDATE ... FROM`** no DuckDB (~1–2s), o throughput saltou de **~81 exames/s** para **~876 exames/s (>10x mais rápido)**.

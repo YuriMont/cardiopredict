@@ -72,12 +72,15 @@ class CardioECGDataset(Dataset[tuple[torch.Tensor, torch.Tensor, torch.Tensor]])
         self.transform = transform
         self._h5_file: h5py.File | None = None
         self._pos_weights: torch.Tensor | None = None
+        self._signal_scale: float = 1.0
 
         # Lê o tamanho do dataset e metadados abrindo e fechando conexão inicial
         with h5py.File(str(self.h5_path), "r") as f:
             ds_sig = f["signals"]
             assert isinstance(ds_sig, h5py.Dataset)
             self._length: int = int(ds_sig.shape[0])
+            if "signal_scale" in f.attrs:
+                self._signal_scale = float(np.asarray(f.attrs["signal_scale"]).item())
             if "pos_weights" in f.attrs:
                 self._pos_weights = torch.from_numpy(
                     np.asarray(f.attrs["pos_weights"], dtype=np.float32)
@@ -120,9 +123,12 @@ class CardioECGDataset(Dataset[tuple[torch.Tensor, torch.Tensor, torch.Tensor]])
         raw_label: np.ndarray = ds_lbl[idx]
         raw_weight: np.ndarray = ds_wgh[idx]
 
-        # Converte para Tensores PyTorch
+        # Converte para Tensores PyTorch em float32 (restaura escala em mV se salvo em int16)
         # Transpõe o sinal de (5000, 12) para (12, 5000) [Channels-first para Conv1D/SSM]
-        signal_tensor = torch.from_numpy(raw_signal).float().permute(1, 0).contiguous()
+        signal_tensor = torch.from_numpy(raw_signal).float()
+        if self._signal_scale != 1.0:
+            signal_tensor = signal_tensor / self._signal_scale
+        signal_tensor = signal_tensor.permute(1, 0).contiguous()
         label_tensor = torch.from_numpy(raw_label).float()
         weight_tensor = torch.from_numpy(raw_weight).float()
 

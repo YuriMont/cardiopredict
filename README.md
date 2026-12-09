@@ -78,14 +78,25 @@ uv run python src/data/database.py
 ```
 *O processo leva ~25 segundos e cria o arquivo indexado `data/cardiopredict.duckdb`.*
 
-### 4. Execução do Dashboard Streamlit
+### 4. Exportação Otimizada dos Sinais para HDF5
+Gera os contêineres `data/processed/{train,val,test}.h5` em multiprocessamento (`~876 exames/s`), com armazenamento compacto sem perda clínica:
+
+```bash
+# Padrão recomendado: float16 sem compressão, chunk=1 (~89 GiB totais, SNR 73,7 dB)
+uv run python src/data/exporter_h5.py --split all
+
+# Alternativa de menor espaço em disco: int16 (1 µV) + lzf + shuffle (~57 GiB totais)
+uv run python src/data/exporter_h5.py --split all --dtype int16 --compression lzf --shuffle
+```
+
+### 5. Execução do Dashboard Streamlit
 Para inicializar o painel interativo de análise dos traçados e distribuição diagnóstica:
 
 ```bash
 uv run streamlit run src/visualization/dashboard.py
 ```
 
-### 5. Inspeção de Exame com Sinais WFDB
+### 6. Inspeção de Exame com Sinais WFDB
 Para visualizar graficamente as 12 derivações de um paciente específico:
 
 ```bash

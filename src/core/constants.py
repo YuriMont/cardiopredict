@@ -22,6 +22,7 @@ MIMIC_DIR = (
 )
 PTBXL_DIR = DATA_DIR / "ptb-xl"
 PROCESSED_DATA_DIR = DATA_DIR / "processed"
+CHECKPOINTS_DIR = PROJECT_ROOT / "checkpoints"
 
 # =============================================================================
 # 2. Convenções e Padronização de Sinal (ECG 12 Derivações)

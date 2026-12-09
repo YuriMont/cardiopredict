@@ -5,6 +5,7 @@ Suíte de Testes Automatizados para o Pipeline de Dados e Harmonização Multila
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -155,8 +156,50 @@ class TestDataPipeline(unittest.TestCase):
                 self.assertEqual(ds_sig.shape[1:], (5000, 12))
                 self.assertEqual(ds_lbl.shape[1], 30)
                 self.assertEqual(ds_wgh.shape[1], 30)
-                self.assertEqual(ds_sig.dtype, np.float32)
+                self.assertIn(ds_sig.dtype, (np.float32, np.float16, np.int16))
                 self.assertEqual(ds_lbl.dtype, np.float32)
+
+    def test_h5_compact_dtypes_dataset_roundtrip(self) -> None:
+        """Valida que float16 e int16 escalado carregam em mV float32 no CardioECGDataset."""
+        from data.exporter_h5 import (
+            _encode_signal_array,
+            append_arrays_to_h5,
+            init_or_open_h5,
+        )
+
+        rng = np.random.default_rng(7)
+        ref_sig = rng.normal(0.0, 0.5, size=(5000, 12)).astype(np.float32)
+        labels = np.zeros((1, len(TARGET_CLASSES)), dtype=np.float32)
+        labels[0, 0] = 1.0
+        weights = np.ones((1, len(TARGET_CLASSES)), dtype=np.float32)
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            for dtype_name, atol in [("float16", 2e-3), ("int16", 1e-3)]:
+                split_name = f"tmp_{dtype_name}"
+                h5_path = tmp_path / f"{split_name}.h5"
+                with init_or_open_h5(
+                    h5_path=h5_path,
+                    chunk_size=1,
+                    signal_dtype=dtype_name,
+                    compression="lzf" if dtype_name == "int16" else None,
+                    shuffle=dtype_name == "int16",
+                ) as f:
+                    encoded = _encode_signal_array(ref_sig, dtype_name)[None, ...]
+                    append_arrays_to_h5(f, encoded, labels, weights, ["uid_0"])
+
+                ds = CardioECGDataset(split=split_name, processed_dir=tmp_path)
+                sig_t, lbl_t, wgt_t = ds[0]
+                ds.close()
+
+                self.assertEqual(sig_t.dtype, torch.float32)
+                self.assertEqual(sig_t.shape, (12, 5000))
+                self.assertEqual(lbl_t.shape, (len(TARGET_CLASSES),))
+                self.assertEqual(wgt_t.shape, (len(TARGET_CLASSES),))
+                max_err = float(
+                    torch.max(torch.abs(sig_t - torch.from_numpy(ref_sig.T))).item()
+                )
+                self.assertLess(max_err, atol)
 
     def test_clean_measurements_smoke(self) -> None:
         """Smoke test para o módulo de medições fisiológicas."""

@@ -26,6 +26,7 @@ import streamlit as st
 from plotly.subplots import make_subplots
 
 from core.constants import (
+    CHECKPOINTS_DIR,
     DEFAULT_DB_PATH,
     DERIVED_INTERVAL_LIMITS,
     MIMIC_DIR,
@@ -35,6 +36,11 @@ from core.constants import (
     SUBCLASSES,
     SUPERCLASSES,
     TARGET_CLASSES,
+)
+from models.evaluation import (
+    evaluate_checkpoint,
+    load_metrics_report,
+    metrics_json_path_for_checkpoint,
 )
 from processing.signal import load_raw_record, preprocess_ecg_for_cnn
 
@@ -626,6 +632,383 @@ def render_tab_duckdb_explorer() -> None:
     st.dataframe(df_result, use_container_width=True, height=450)
 
 
+def render_tab_model_metrics() -> None:
+    """Aba 6: Relatório interativo de métricas clínicas dos modelos treinados."""
+    st.subheader("🤖 Métricas Clínicas Detalhadas dos Modelos (30 Classes)")
+    st.markdown(
+        "Inspecione **ROC-AUC**, **PR-AUC**, **F1-Score**, **Sensibilidade (Recall)**, "
+        "**Especificidade**, **Precisão** e **Calibração (Brier / ECE)** dos modelos treinados no conjunto cego de teste."
+    )
+
+    CHECKPOINTS_DIR.mkdir(parents=True, exist_ok=True)
+    checkpoints = sorted(CHECKPOINTS_DIR.glob("*.pt"))
+
+    if not checkpoints:
+        st.info(
+            "Nenhum checkpoint encontrado em `checkpoints/`. "
+            "Treine um modelo com `uv run python main.py --train mlp --epochs 15`."
+        )
+        return
+
+    col_sel, col_split, col_btn = st.columns([3, 1.5, 2])
+    with col_sel:
+        selected_ckpt = st.selectbox(
+            "Checkpoint do Modelo:",
+            options=checkpoints,
+            format_func=lambda p: p.name,
+        )
+    with col_split:
+        eval_split = st.selectbox("Partição:", options=["test", "val"], index=0)
+    with col_btn:
+        st.write("")
+        recompute_clicked = st.button(
+            "⚡ Avaliar / Recalcular Agora",
+            use_container_width=True,
+        )
+
+    json_path = metrics_json_path_for_checkpoint(selected_ckpt)
+    report: dict[str, Any] | None = None
+
+    if recompute_clicked:
+        with st.spinner(
+            f"Avaliando {selected_ckpt.name} no split '{eval_split}' (GPU/CPU)..."
+        ):
+            report = evaluate_checkpoint(
+                checkpoint_path=selected_ckpt,
+                split=eval_split,
+                save_json=(eval_split == "test"),
+                show_progress=False,
+            )
+        st.success("Avaliação concluída com sucesso!")
+    elif json_path.exists():
+        cached = load_metrics_report(json_path)
+        if cached.get("split") == eval_split:
+            report = cached
+
+    if report is None:
+        st.warning(
+            f"Ainda não há relatório em cache para `{selected_ckpt.name}` no split `{eval_split}`. "
+            "Clique em **⚡ Avaliar / Recalcular Agora** acima ou execute `uv run python main.py --eval mlp`."
+        )
+        return
+
+    g = report["global"]
+    cfg = report.get("config", {})
+    meta_items = [
+        f"**Modelo:** `{report.get('model', 'ECGMLP')}`",
+        f"**Split:** `{report.get('split', eval_split)}` ({int(g['n_samples']):,} exames)",
+    ]
+    if report.get("parameters") is not None:
+        meta_items.append(f"**Parâmetros:** {int(report['parameters']):,}")
+    if report.get("best_epoch") is not None:
+        meta_items.append(f"**Melhor Época:** {report['best_epoch']}")
+    if report.get("infer_time_ms_per_exam") is not None:
+        meta_items.append(
+            f"**Inferência:** {float(report['infer_time_ms_per_exam']):.2f} ms/exame"
+        )
+    if cfg.get("standardize_mode"):
+        meta_items.append(f"**Escala:** `{cfg['standardize_mode']}`")
+    st.caption(" • ".join(meta_items))
+
+    # 1. KPIs Globais (2 linhas de 4 cards)
+    r1c1, r1c2, r1c3, r1c4 = st.columns(4)
+    r1c1.metric("Macro ROC-AUC", f"{g['macro_roc_auc']:.4f}")
+    r1c2.metric("Micro ROC-AUC", f"{g['micro_roc_auc']:.4f}")
+    r1c3.metric("Macro PR-AUC (AP)", f"{g['macro_pr_auc']:.4f}")
+    r1c4.metric("Micro PR-AUC (AP)", f"{g['micro_pr_auc']:.4f}")
+
+    r2c1, r2c2, r2c3, r2c4 = st.columns(4)
+    r2c1.metric(
+        "Macro F1 (Calibrado)",
+        f"{g['macro_f1']:.4f}",
+        delta=f"{g['macro_f1'] - g['macro_f1_fixed_05']:+.4f} vs 0.5",
+    )
+    r2c2.metric(
+        "Micro F1 (Calibrado)",
+        f"{g['micro_f1']:.4f}",
+        delta=f"{g['micro_f1'] - g['micro_f1_fixed_05']:+.4f} vs 0.5",
+    )
+    r2c3.metric(
+        "Exact Match / Hamming",
+        f"{g['exact_match'] * 100:.2f}%",
+        delta=f"Hamming {g['hamming_loss']:.4f}",
+        delta_color="off",
+    )
+    r2c4.metric(
+        "Calibração (ECE / Brier)",
+        f"ECE {g['ece']:.4f}",
+        delta=f"Brier {g['brier_score']:.4f}",
+        delta_color="off",
+    )
+
+    macro_bal = g.get("macro_balanced_accuracy")
+    micro_bal = g.get("micro_balanced_accuracy")
+    r3c1, r3c2, r3c3, r3c4 = st.columns(4)
+    r3c1.metric(
+        "Macro Balanced Acc.",
+        f"{float(macro_bal) * 100:.2f}%" if macro_bal is not None else "N/A",
+    )
+    r3c2.metric(
+        "Micro Balanced Acc.",
+        f"{float(micro_bal) * 100:.2f}%" if micro_bal is not None else "N/A",
+    )
+    r3c3.metric(
+        "Macro Recall",
+        f"{g['macro_recall'] * 100:.2f}%",
+        delta=f"Micro {g['micro_recall'] * 100:.2f}%",
+        delta_color="off",
+    )
+    r3c4.metric(
+        "Macro Especificidade",
+        f"{g['macro_specificity'] * 100:.2f}%",
+        delta=f"Micro {g['micro_specificity'] * 100:.2f}%",
+        delta_color="off",
+    )
+
+    st.divider()
+
+    df_classes = pd.DataFrame(report["per_class"])
+    df_super = pd.DataFrame(df_classes[df_classes["group"] == "superclass"])
+    df_sub = pd.DataFrame(df_classes[df_classes["group"] != "superclass"])
+
+    # 2. Gráficos de Superclasses e Subclasses lado a lado
+    col_left, col_right = st.columns([1, 1.35])
+
+    with col_left:
+        st.markdown("#### 5 Superclasses Clínicas")
+        super_value_vars = ["roc_auc", "pr_auc", "f1", "recall", "specificity"]
+        if "balanced_accuracy" in df_super.columns:
+            super_value_vars.insert(3, "balanced_accuracy")
+        df_super_melt = df_super.melt(
+            id_vars=["class"],
+            value_vars=super_value_vars,
+            var_name="Métrica",
+            value_name="Valor",
+        )
+        metric_labels = {
+            "roc_auc": "ROC-AUC",
+            "pr_auc": "PR-AUC",
+            "f1": "F1-Score",
+            "balanced_accuracy": "Balanced Acc.",
+            "recall": "Recall",
+            "specificity": "Especificidade",
+        }
+        df_super_melt["Métrica"] = [
+            metric_labels.get(str(m), str(m)) for m in df_super_melt["Métrica"]
+        ]
+        fig_super = px.bar(
+            df_super_melt,
+            x="class",
+            y="Valor",
+            color="Métrica",
+            barmode="group",
+            range_y=[0, 1.05],
+            labels={"class": "Superclasse", "Valor": "Score"},
+        )
+        fig_super.update_layout(height=420, legend={"orientation": "h", "y": -0.2})
+        st.plotly_chart(fig_super, use_container_width=True)
+
+    with col_right:
+        st.markdown("#### 25 Subclasses Clínicas")
+        metric_options: dict[str, str] = {
+            "F1-Score": "f1",
+            "ROC-AUC": "roc_auc",
+            "PR-AUC (Average Precision)": "pr_auc",
+            "Recall (Sensibilidade)": "recall",
+            "Especificidade": "specificity",
+            "Precisão (VPP)": "precision",
+        }
+        if "balanced_accuracy" in df_sub.columns:
+            metric_options = {
+                "F1-Score": "f1",
+                "Balanced Accuracy": "balanced_accuracy",
+                "ROC-AUC": "roc_auc",
+                "PR-AUC (Average Precision)": "pr_auc",
+                "Recall (Sensibilidade)": "recall",
+                "Especificidade": "specificity",
+                "Precisão (VPP)": "precision",
+            }
+        selected_metric_label = st.selectbox(
+            "Ordenar e plotar por métrica:",
+            options=list(metric_options.keys()),
+            index=0,
+        )
+        metric_col = metric_options[selected_metric_label]
+        df_sub_sorted = df_sub.sort_values(by=[metric_col], ascending=True)
+        hover_cols = ["roc_auc", "pr_auc", "f1", "recall", "precision", "positives"]
+        if "balanced_accuracy" in df_sub.columns:
+            hover_cols.insert(3, "balanced_accuracy")
+        fig_sub = px.bar(
+            df_sub_sorted,
+            x=metric_col,
+            y="class",
+            orientation="h",
+            color=metric_col,
+            color_continuous_scale="RdYlGn",
+            range_x=[0, 1.02],
+            hover_data=hover_cols,
+            labels={metric_col: selected_metric_label, "class": "Subclasse"},
+        )
+        fig_sub.update_layout(height=620, coloraxis_showscale=False)
+        st.plotly_chart(fig_sub, use_container_width=True)
+
+    # 3. Auditoria de Vício e Generalização (Hospital & Demografia)
+    bias_audit = report.get("bias_audit")
+    if isinstance(bias_audit, dict) and (
+        bias_audit.get("by_source")
+        or bias_audit.get("by_sex")
+        or bias_audit.get("by_age")
+    ):
+        st.divider()
+        st.markdown("#### 🛡️ Auditoria de Vício e Generalização (Hospital & Demografia)")
+        st.caption(
+            "Verifica se o modelo generaliza entre hospitais diferentes (MIMIC EUA vs PTB-XL Alemanha) "
+            "e mantém equilíbrio entre sexo e faixas etárias."
+        )
+
+        for alert in bias_audit.get("alerts", []):
+            level = str(alert.get("level", "ok"))
+            text = f"**{alert['topic']}:** {alert['message']}"
+            if level == "danger":
+                st.error(text)
+            elif level == "warning":
+                st.warning(text)
+            else:
+                st.success(text)
+
+        def _groups_to_df(groups: dict[str, Any]) -> pd.DataFrame:
+            rows_g = []
+            for group_name, m in groups.items():
+                rows_g.append(
+                    {
+                        "Subgrupo": group_name,
+                        "Exames": int(m["n_samples"]),
+                        "Superclass ROC-AUC": m.get("superclass_roc_auc"),
+                        "Macro ROC-AUC": m.get("macro_roc_auc"),
+                        "Micro F1": float(m["micro_f1"]),
+                        "Macro F1": float(m["macro_f1"]),
+                        "Recall (%)": float(m["micro_recall"]) * 100.0,
+                    }
+                )
+            return pd.DataFrame(rows_g)
+
+        c_b1, c_b2 = st.columns([1, 1.2])
+        by_source = bias_audit.get("by_source", {})
+        by_sex = bias_audit.get("by_sex", {})
+        by_age = bias_audit.get("by_age", {})
+
+        with c_b1:
+            if by_source:
+                df_src = _groups_to_df(by_source)
+                fig_src = px.bar(
+                    df_src.melt(
+                        id_vars=["Subgrupo"],
+                        value_vars=["Superclass ROC-AUC", "Macro ROC-AUC", "Micro F1"],
+                        var_name="Métrica",
+                        value_name="Valor",
+                    ),
+                    x="Subgrupo",
+                    y="Valor",
+                    color="Métrica",
+                    barmode="group",
+                    range_y=[0, 1.05],
+                    title="Generalização por Hospital (MIMIC vs PTB-XL)",
+                )
+                fig_src.update_layout(
+                    height=340, legend={"orientation": "h", "y": -0.25}
+                )
+                st.plotly_chart(fig_src, use_container_width=True)
+
+        with c_b2:
+            if by_sex:
+                st.markdown("**Desempenho por Sexo**")
+                st.dataframe(
+                    _groups_to_df(by_sex), use_container_width=True, hide_index=True
+                )
+            if by_age:
+                st.markdown("**Desempenho por Faixa Etária**")
+                st.dataframe(
+                    _groups_to_df(by_age), use_container_width=True, hide_index=True
+                )
+
+    # 4. Histórico de Treino por Época (se disponível)
+    history = report.get("history", [])
+    if history:
+        st.divider()
+        st.markdown("#### 📈 Evolução por Época (Treino & Validação)")
+        df_hist = pd.DataFrame(history)
+        c_h1, c_h2 = st.columns(2)
+        with c_h1:
+            fig_loss = px.line(
+                df_hist,
+                x="epoch",
+                y=["train_loss", "val_loss"],
+                markers=True,
+                labels={"epoch": "Época", "value": "Loss", "variable": "Curva"},
+                title="Curvas de Perda (Loss)",
+            )
+            st.plotly_chart(fig_loss, use_container_width=True)
+        with c_h2:
+            fig_auc = px.line(
+                df_hist,
+                x="epoch",
+                y="val_macro_auc",
+                markers=True,
+                labels={"epoch": "Época", "val_macro_auc": "Val Macro ROC-AUC"},
+                title="Evolução do Macro ROC-AUC na Validação",
+            )
+            st.plotly_chart(fig_auc, use_container_width=True)
+
+    # 4. Tabela Interativa Completa das 30 Classes
+    st.divider()
+    st.markdown("#### 📋 Tabela Completa das 30 Classes")
+    group_filter = st.radio(
+        "Filtrar grupo:",
+        options=["Todas (30)", "5 Superclasses", "25 Subclasses"],
+        horizontal=True,
+    )
+    if group_filter == "5 Superclasses":
+        df_view = df_super.copy()
+    elif group_filter == "25 Subclasses":
+        df_view = df_sub.copy()
+    else:
+        df_view = df_classes.copy()
+
+    df_view["prevalence_pct"] = df_view["prevalence"] * 100.0
+    display_cols = [
+        "class",
+        "group",
+        "roc_auc",
+        "pr_auc",
+        "f1",
+        "recall",
+        "specificity",
+        "precision",
+        "threshold",
+        "positives",
+        "prevalence_pct",
+    ]
+    if "balanced_accuracy" in df_view.columns:
+        display_cols.insert(5, "balanced_accuracy")
+    df_table = pd.DataFrame(df_view[display_cols]).rename(
+        columns={
+            "class": "Classe",
+            "group": "Grupo",
+            "roc_auc": "ROC-AUC",
+            "pr_auc": "PR-AUC",
+            "f1": "F1",
+            "balanced_accuracy": "Balanced Acc.",
+            "recall": "Recall",
+            "specificity": "Especificidade",
+            "precision": "Precisão",
+            "threshold": "Limiar",
+            "positives": "Positivos",
+            "prevalence_pct": "Prevalência (%)",
+        }
+    )
+    st.dataframe(df_table, use_container_width=True, height=520)
+
+
 # =============================================================================
 # Função Principal (Main)
 # =============================================================================
@@ -665,13 +1048,14 @@ def main() -> None:
     df_exams = list_available_exams_with_signals(limit=100)
 
     # 4. Renderiza Abas Analíticas
-    tab1, tab2, tab3, tab4, tab5 = st.tabs(
+    tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs(
         [
             "📊 1. Taxonomia (5+25 Classes)",
             "⚖️ 2. Incerteza Diagnóstica",
             "📈 3. Fisiologia & Limites AHA",
             "⚡ 4. Ondas 12 Derivações (mV)",
             "📋 5. Consultas DuckDB",
+            "🤖 6. Métricas dos Modelos",
         ]
     )
 
@@ -685,6 +1069,8 @@ def main() -> None:
         render_tab_signals(df_exams)
     with tab5:
         render_tab_duckdb_explorer()
+    with tab6:
+        render_tab_model_metrics()
 
 
 if __name__ == "__main__":

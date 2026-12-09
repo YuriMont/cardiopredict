@@ -9,10 +9,13 @@ dependencies = [
     "h5py>=3.16.0",
     "matplotlib>=3.11.2",
     "numpy>=2.5.4",
+    "optuna>=5.1.0",
     "pandas>=3.0.6",
     "plotly>=7.1.0",
+    "scikit-learn>=1.9.1",
     "streamlit>=1.66.0",
     "torch>=2.14.1",
+    "tqdm>=4.66.0",
     "wfdb>=4.3.1",
 ]
 
@@ -29,12 +32,12 @@ dev = [
 ignore = ["E402"]
 
 [[tool.uv.index]]
-name = "pytorch-cpu"
-url = "https://download.pytorch.org/whl/cpu"
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
 explicit = true
 
 [tool.uv.sources]
-torch = { index = "pytorch-cpu" }
+torch = { index = "pytorch-cu130" }
 
 [tool.pyright]
 pythonVersion = "3.12"

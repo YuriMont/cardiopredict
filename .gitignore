@@ -13,3 +13,8 @@ wheels/
 /data
 *.duckdb
 *.duckdb.wal
+
+# Model checkpoints and weights
+checkpoints/
+*.pt
+*.pth

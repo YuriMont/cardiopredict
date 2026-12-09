@@ -29,9 +29,25 @@ Em vez de 800 mil arquivos soltos, criamos apenas **3 grandes contêineres biná
 O HDF5 funciona como um "sistema de arquivos dentro de um único arquivo". Ele foi desenvolvido pela NASA e pelo NCSA para armazenar dados científicos massivos em matrizes multidimensionais.
 
 ### 2.2. Vantagens Práticas:
-1. **Acesso Aleatório em Tempo $O(1)$:** O PyTorch pode saltar instantaneamente para o exame de índice `45.892` e ler apenas seus 5.000 pontos em microssegundos, sem precisar abrir arquivos adicionais.
-2. **Compressão Nativa Transparente (`lzf`):** Reduz o consumo de disco de quase 200 GB para cerca de 70–80 GB sem adicionar sobrecarga perceptível na CPU durante a descompactação.
-3. **Leitura Segura em Múltiplos Núcleos:** Permite que 8 ou 16 *workers* do `torch.utils.data.DataLoader` leiam amostras concorrentes simultaneamente sem travar a memória.
+1. **Acesso Aleatório em Tempo $O(1)$ com `chunks=(1, 5000, 12)`:** O PyTorch pode saltar instantaneamente para o exame de índice `45.892` e ler apenas seu bloco exato de 1 exame em microssegundos, sem precisar abrir arquivos adicionais nem ler/descomprimir 128 exames vizinhos à toa.
+2. **Redução de 50% a 68% no Uso de Disco sem Perda Clínica:** Em vez de armazenar em `float32` (onde algoritmos como `lzf` quase não comprimem sinais filtrados e derrubam a velocidade de escrita em ~16x), utilizamos persistência compacta em **`float16`** (~89 GiB para ~795 mil exames, padrão) ou **`int16` escalado (1 µV) + `lzf` + `shuffle`** (~57 GiB).
+3. **Leitura Segura em Múltiplos Núcleos:** Permite que 8 ou 16 *workers* do `torch.utils.data.DataLoader` leiam amostras concorrentes simultaneamente com até **10x mais throughput** no SSD NVMe.
+
+---
+
+### 2.3. Precisão Clínica e Benchmark de Formatos no HDF5
+
+Os próprios eletrocardiógrafos originais gravam os exames em inteiros de 16 bits (`int16`) com resolução física de **5 µV** (MIMIC-IV-ECG, ganho `200/mV`) e **1 µV** (PTB-XL, ganho `1000/mV`). Por isso, armazenar o sinal filtrado em 16 bits preserva integralmente a morfologia clínica sem alterar as métricas dos modelos (ROC-AUC / F1-Score):
+
+| Formato (`chunks=(1, 5000, 12)`) | Tamanho Estimado (~795k exames) | Economia vs `float32` | Erro / SNR (254 exames reais) | Escrita HDF5 | Leitura Aleatória (Treino) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `float32` sem compressão | 179,0 GiB | — | Referência | 3.971 ex/s | 3.778 ex/s |
+| **`float16` sem compressão (Padrão)** | **88,9 GiB** | **-50% (-90 GiB)** | **RMSE 0,04 µV / SNR 73,7 dB** | **8.259 ex/s** | **38.696 ex/s (~10x)** |
+| **`int16` (1 µV) + `lzf` + `shuffle`** | **57,4 GiB** | **-68% (-122 GiB)** | **Erro máx. 0,5 µV / SNR 56,4 dB** | **1.139 ex/s** | **4.154 ex/s** |
+
+* **Por que `float16` sem compressão é o padrão:** entrega erro RMS de **0,04 µV** (25x a 125x mais preciso que o conversor ADC hospitalar), corta o tamanho em disco pela metade e acelera a leitura aleatória do PyTorch DataLoader em **~10x**.
+* **Quando usar `int16` + `lzf` + `shuffle`:** quando o espaço em disco for prioridade máxima (~57 GiB no total). O fator de escala (`signal_scale = 1000.0`, equivalente a 1 µV por unidade) é gravado automaticamente em `h5_file.attrs["signal_scale"]`.
+* **Transparência total no PyTorch:** o [`CardioECGDataset`](../../src/data/dataset.py) lê `signal_scale` na inicialização e devolve **sempre** tensores `torch.float32` calibrados em milivolts (`mV`) para os modelos, independentemente do formato físico escolhido na exportação.
 
 ---
 
