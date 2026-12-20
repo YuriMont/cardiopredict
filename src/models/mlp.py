@@ -40,6 +40,8 @@ from collections.abc import Sequence
 import torch
 from torch import nn
 
+from core.constants import NUM_CLASSES
+
 
 class ECGMLP(nn.Module):
     """Rede Neural MLP (Multi-Layer Perceptron) para classificação multilabel de ECG 12D.
@@ -51,7 +53,7 @@ class ECGMLP(nn.Module):
     def __init__(
         self,
         in_channels: int = 12,
-        num_classes: int = 30,
+        num_classes: int = NUM_CLASSES,
         pool_size: int = 100,
         hidden_dims: Sequence[int] = (512, 256),
         dropout: float = 0.3,
@@ -60,7 +62,7 @@ class ECGMLP(nn.Module):
 
         Args:
             in_channels: Número de canais/derivações de entrada (padrão: 12).
-            num_classes: Quantidade de patologias cardíacas a predizer (padrão: 30).
+            num_classes: Quantidade de patologias cardíacas a predizer (padrão: `NUM_CLASSES`).
             pool_size: Quantidade de pontos no pooling temporal adaptativo (padrão: 100).
             hidden_dims: Tupla com dimensões das camadas densas intermediárias.
             dropout: Taxa inicial de dropout na primeira camada oculta.
@@ -99,7 +101,7 @@ class ECGMLP(nn.Module):
 
         self.hidden_layers = nn.Sequential(*layers)
 
-        # 3. Cabeça de projeção linear final para as 30 classes (sem ativação)
+        # 3. Cabeça de projeção linear final para as classes alvo (sem ativação)
         self.classifier = nn.Linear(current_dim, num_classes)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:

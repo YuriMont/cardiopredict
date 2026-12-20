@@ -142,7 +142,7 @@ O filtro passa-baixa de 45 Hz e o filtro Notch duplo trabalham em sinergia compl
 - Treinar uma função `BCEWithLogitsLoss` clássica sem ponderação induz o modelo a predizer sempre zero para as classes raras, obtendo alta acurácia global artificial mas acurácia diagnóstica nula nas emergências.
 
 ### 9.2. A Decisão de Pré-Cálculo de Pesos no HDF5
-- O módulo [`src/data/exporter_h5.py`](../../src/data/exporter_h5.py) acumula incrementalmente as contagens positivas durante a exportação e calcula a razão de balanceamento para cada uma das 30 classes na partição:
+- O módulo [`src/data/exporter_h5.py`](../../src/data/exporter_h5.py) acumula incrementalmente as contagens positivas durante a exportação e calcula a razão de balanceamento para cada uma das 33 classes na partição (ignorando entradas mascaradas com `weight == 0.0`):
   $$\text{pos\_weight}_c = \frac{N_{\text{neg}, c}}{\max(N_{\text{pos}, c}, 1)}$$
 - Esse vetor é gravado como metadado direto no cabeçalho do arquivo HDF5 (`f.attrs["pos_weights"]`) e disponibilizado na propriedade `dataset.pos_weights`, permitindo que os scripts de treino inicializem instantaneamente a função de perda ponderada sem custo de varredura prévia do disco.
 

@@ -13,6 +13,8 @@ from collections.abc import Sequence
 import torch
 from torch import nn
 
+from core.constants import NUM_CLASSES
+
 
 class SEBlock1D(nn.Module):
     """Bloco Squeeze-and-Excitation 1D para recalibração adaptativa de canais."""
@@ -107,13 +109,13 @@ class ECGResNet1D(nn.Module):
     """Arquitetura ResNet-1D adaptada para diagnóstico multilabel de ECG 12D.
 
     Recebe tensores `(Batch, in_channels, sequence_length)` (padrão `(B, 12, 5000)`)
-    e retorna logits lineares `(Batch, num_classes)` (padrão `(B, 30)`).
+    e retorna logits lineares `(Batch, num_classes)` (padrão `(B, NUM_CLASSES)`).
     """
 
     def __init__(
         self,
         in_channels: int = 12,
-        num_classes: int = 30,
+        num_classes: int = NUM_CLASSES,
         base_channels: int = 64,
         layers: Sequence[int] = (2, 2, 2, 2),
         kernel_size: int = 7,

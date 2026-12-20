@@ -43,8 +43,18 @@ $$\text{Sensibilidade} = \frac{\text{Verdadeiros Positivos}}{\text{Verdadeiros P
 
 ### 3.2. Macro AUROC (*Area Under the ROC Curve*) $\ge 0,90$
 - Avalia a capacidade do modelo de discriminar entre pacientes doentes e saudáveis em todos os limiares de decisão possíveis.
-- O cálculo é **Macro** (calculado individualmente para cada uma das 30 patologias e depois obtida a média aritmética), impedindo que classes frequentes (como ritmo sinusal) mascarem o desempenho ruim em patologias raras.
+- O cálculo é **Macro** (calculado individualmente para cada uma das 32 classes avaliadas na Ontologia v4 e depois obtida a média aritmética), impedindo que classes frequentes (como ritmo sinusal) mascarem o desempenho ruim em patologias raras. O relatório também calcula `reliable_macro_*` filtrando classes com suporte mínimo (`positives >= 10`) e métricas **`certain_macro_*`** (política `U-Ignore`, Irvin et al. 2019 — *CheXpert*) avaliadas estritamente sobre rótulos categóricos (`weight == 1.0`), separando diagnósticos firmes das suspeitas algorítmicas (`weight == 0.5`).
 
 ### 3.3. Macro AUPRC (*Area Under the Precision-Recall Curve*)
-- Para doenças raras com baixíssima prevalência (como Bloqueio AV de 3º Grau, presente em menos de 0,5% da população), a curva ROC pode ser artificialmente otimista.
+- Para doenças raras com baixíssima prevalência (como Bloqueio AV de Alto Grau `HAVB`, presente em menos de 0,1% da população), a curva ROC pode ser artificialmente otimista.
 - A curva Precision-Recall (AUPRC) foca exclusivamente nos acertos da classe positiva minoritária, sendo a métrica mais severa e realista da literatura médica moderna.
+
+---
+
+## 4. Referências Bibliográficas
+
+- **Strodthoff, N., Wagner, P., Schaeffter, T., & Samek, W. (2021).** *Deep Learning for ECG Analysis: Benchmarks and Insights from PTB-XL.* IEEE Journal of Biomedical and Health Informatics, 25(5), pp. 1519–1528. *(Estabelece Macro AUROC por eixo como métrica de referência no PTB-XL.)*
+- **Irvin, J., et al. (2019).** *CheXpert: A Large Chest Radiograph Dataset with Uncertainty Labels and Expert Comparison.* AAAI, 33(01), pp. 590–597. *(Fundamenta a política `U-Ignore` adotada nas métricas `certain_macro_*` sobre `weight == 1.0`.)*
+- **Reyna, M. A., et al. (2022).** *Issues in the automated classification of multilead ECGs using heterogeneous labels and populations.* Physiological Measurement, 43(8), 084001. *(Justifica o filtro de suporte mínimo `reliable_macro_*` em classes ultra-raras entre hospitais.)*
+- **Cui, Y., et al. (2019).** *Class-Balanced Loss Based on Effective Number of Samples.* CVPR, pp. 9260–9269. *(Justifica a suavização sublinear de `pos_weight` para equilibrar sensibilidade, calibração e Macro F1.)*
+

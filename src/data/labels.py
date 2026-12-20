@@ -6,7 +6,7 @@ ao mesmo tempo, Fibrilação Atrial (arritmia), Infarto Agudo e um Bloqueio de R
 
 Este módulo:
   1. Lê os laudos médicos originais de texto livre (MIMIC) e termos SCP (PTB-XL) do DuckDB.
-  2. Mapeia esses textos para a nossa taxonomia oficial de 30 patologias (5 superclasses + 25 subclasses).
+  2. Mapeia esses textos para a nossa taxonomia oficial de 32 classes (Ontologia v4: 5 superclasses + 27 subclasses).
   3. Trata a incerteza médica: diagnósticos com dúvida recebem peso 0.5, e certezas recebem peso 1.0.
   4. Salva a matriz multilabel estruturada na tabela `ecg_processed_labels`, pronta para o treino da IA.
 """
@@ -17,7 +17,7 @@ import argparse
 import sys
 import time
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 # Garante resolução do diretório raiz `src` mesmo quando executado diretamente
 SRC_DIR = Path(__file__).resolve().parent.parent
@@ -25,21 +25,53 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 import duckdb
+import numpy as np
 import pandas as pd
 
 from core.constants import DEFAULT_DB_PATH, TARGET_CLASSES
 from processing.ontology import map_exam_statements
 
 
+def _as_list(field: Any) -> list[Any]:
+    """Converte listas, tuplas ou arrays NumPy retornados pelo DuckDB em `list`."""
+    if isinstance(field, list):
+        return field
+    if isinstance(field, np.ndarray):
+        return field.tolist()
+    if isinstance(field, tuple):
+        return list(field)
+    return [] if field is None else [field]
+
+
+def _ensure_matching_schema(db_connection: duckdb.DuckDBPyConnection) -> None:
+    """Recria `ecg_processed_labels` se a tabela existente tiver schema desatualizado."""
+    tables = {str(row[0]) for row in db_connection.execute("SHOW TABLES").fetchall()}
+    if "ecg_processed_labels" not in tables:
+        return
+    existing_target_cols = {
+        str(row[0])
+        for row in db_connection.execute("DESCRIBE ecg_processed_labels").fetchall()
+        if str(row[0]).startswith(("label_", "weight_"))
+    }
+    expected_cols = {f"label_{c.lower()}" for c in TARGET_CLASSES} | {
+        f"weight_{c.lower()}" for c in TARGET_CLASSES
+    }
+    if existing_target_cols != expected_cols:
+        print(
+            "Schema de ecg_processed_labels desatualizado (nova ontologia). Recriando tabela..."
+        )
+        db_connection.execute("DROP TABLE ecg_processed_labels;")
+
+
 def create_processed_labels_table(
     db_connection: duckdb.DuckDBPyConnection,
 ) -> None:
-    """Cria a tabela relacional `ecg_processed_labels` com colunas para as 30 classes e 30 pesos.
+    """Cria a tabela relacional `ecg_processed_labels` com colunas para as 32 classes e 32 pesos.
 
     💡 O que isso faz na prática:
     Estrutura a tabela no banco com:
-      - 30 colunas de rótulo binário: `label_norm`, `label_mi`, `label_afib`, etc. (0 ou 1)
-      - 30 colunas de peso de confiança: `weight_norm`, `weight_mi`, etc. (0.5 ou 1.0)
+      - 32 colunas de rótulo binário: `label_norm`, `label_mi`, `label_afib`, etc. (0 ou 1)
+      - 32 colunas de peso de confiança: `weight_norm`, `weight_mi`, etc. (0.0, 0.5 ou 1.0)
       - Flags de controle: `is_supervised_target` (se o exame tem patologia ou normalidade conhecida).
     """
     column_definitions: list[str] = [
@@ -52,13 +84,13 @@ def create_processed_labels_table(
         "is_supervised_target BOOLEAN NOT NULL DEFAULT TRUE",
     ]
 
-    # Adiciona as 30 colunas de rótulo binário (ex: label_mi = 1 se tiver infarto)
+    # Adiciona as colunas de rótulo binário (ex: label_mi = 1 se tiver infarto)
     for class_name in TARGET_CLASSES:
         column_definitions.append(
             f"label_{class_name.lower()} INTEGER NOT NULL DEFAULT 0"
         )
 
-    # Adiciona as 30 colunas de peso de incerteza (ex: weight_mi = 0.5 se for 'possível infarto')
+    # Adiciona as colunas de peso de incerteza/máscara (0.0, 0.5 ou 1.0)
     for class_name in TARGET_CLASSES:
         column_definitions.append(
             f"weight_{class_name.lower()} DOUBLE NOT NULL DEFAULT 1.0"
@@ -84,7 +116,7 @@ def create_processed_labels_table(
 def _process_single_exam_row(
     exam_row: Any,
 ) -> dict[str, int | float | str | bool | None]:
-    """Converte uma linha de exame do banco em um dicionário estruturado com 30 rótulos e 30 pesos.
+    """Converte uma linha de exame do banco em um dicionário estruturado com 32 rótulos e 32 pesos.
 
     💡 O que isso faz na prática:
     1. Descobre se o exame veio do hospital americano (MIMIC) ou do hospital alemão (PTB-XL).
@@ -99,22 +131,30 @@ def _process_single_exam_row(
     raw_statements_field = (
         exam_row.raw_stmts if is_ptbxl_database else exam_row.clean_stmts
     )
+    statements_list = [
+        str(item) if item is not None else None
+        for item in _as_list(raw_statements_field)
+    ]
 
-    # Garante que a lista de declarações seja tratada como list[str] de forma segura
-    statements_list: list[str] = (
-        cast(list[str], raw_statements_field)
-        if isinstance(raw_statements_field, list)
-        else [str(raw_statements_field)]
-    )
+    likelihoods_list: list[float | None] | None = None
+    if is_ptbxl_database and hasattr(exam_row, "likelihoods"):
+        likelihoods_list = [
+            float(val) if val is not None and not pd.isna(val) else None
+            for val in _as_list(exam_row.likelihoods)
+        ]
 
-    # Mapeia as frases para o dicionário de 30 classes e 30 pesos
+    # Mapeia as frases para o dicionário de classes e pesos harmonizados
     binary_labels, uncertainty_weights = map_exam_statements(
         statements_list,
         is_ptbxl=is_ptbxl_database,
+        likelihoods=likelihoods_list,
     )
 
-    # Um exame é alvo supervisionado se tiver ao menos uma das 30 classes positiva
-    has_any_positive_label = any(value == 1 for value in binary_labels.values())
+    # Um exame é alvo supervisionado se tiver ao menos uma classe positiva não mascarada
+    has_any_positive_label = any(
+        binary_labels[cls] == 1 and uncertainty_weights[cls] > 0.0
+        for cls in TARGET_CLASSES
+    )
 
     exam_record: dict[str, int | float | str | bool | None] = {
         "ecg_uid": str(exam_row.ecg_uid),
@@ -126,11 +166,11 @@ def _process_single_exam_row(
         "is_supervised_target": bool(has_any_positive_label),
     }
 
-    # Preenche os 30 rótulos binários (0 ou 1)
+    # Preenche os rótulos binários (0 ou 1)
     for class_name in TARGET_CLASSES:
         exam_record[f"label_{class_name.lower()}"] = int(binary_labels[class_name])
 
-    # Preenche os 30 pesos de incerteza (0.5 para dúvida, 1.0 para certeza)
+    # Preenche os pesos de incerteza/máscara (0.0, 0.5 ou 1.0)
     for class_name in TARGET_CLASSES:
         exam_record[f"weight_{class_name.lower()}"] = float(
             uncertainty_weights[class_name]
@@ -153,7 +193,8 @@ def build_processed_labels(
     database_file = Path(db_path) if db_path is not None else DEFAULT_DB_PATH
     db_connection = duckdb.connect(str(database_file))
 
-    # Garante que a tabela de destino exista
+    # Garante que a tabela de destino exista com o schema da ontologia atual
+    _ensure_matching_schema(db_connection)
     create_processed_labels_table(db_connection)
 
     # Verifica se a tabela já possui dados previamente processados
@@ -169,15 +210,16 @@ def build_processed_labels(
 
     limit_sql_clause = f"LIMIT {limit}" if limit is not None else ""
 
-    # Consulta agregada que agrupa todas as declarações do laudo em uma lista Python por exame
+    # Consulta agregada alinhada por `l.id` para manter statements e likelihoods sincronizados
     aggregation_query = f"""
         SELECT 
             l.ecg_uid, 
             r.patient_uid, 
             r.source_dataset, 
             r.split,
-            list(l.clean_statement) as clean_stmts,
-            list(l.raw_statement) as raw_stmts
+            list(l.clean_statement ORDER BY l.id) as clean_stmts,
+            list(l.raw_statement ORDER BY l.id) as raw_stmts,
+            list(l.likelihood ORDER BY l.id) as likelihoods
         FROM ecg_labels l
         JOIN ecg_records r ON l.ecg_uid = r.ecg_uid
         GROUP BY l.ecg_uid, r.patient_uid, r.source_dataset, r.split

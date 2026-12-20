@@ -9,7 +9,7 @@ Aqui explicamos **o que este projeto faz**, **como o código funciona** e **quai
 ## 🎯 1. O Projeto em 3 Frases
 
 1. O **CardioPredict** é um sistema de inteligência artificial que recebe exames de **Eletrocardiograma (ECG)** de hospitais e identifica se o paciente está sofrendo de problemas cardíacos (como infarto ou arritmias).
-2. Ele é **Multilabel**: em vez de tentar adivinhar apenas uma doença, ele avalia simultaneamente **30 condições médicas diferentes** para o mesmo paciente (pois na vida real uma pessoa pode ter arritmia e infarto ao mesmo tempo).
+2. Ele é **Multilabel**: em vez de tentar adivinhar apenas uma doença, ele avalia simultaneamente **33 condições e achados clínicos diferentes** para o mesmo paciente (pois na vida real uma pessoa pode ter arritmia e infarto ao mesmo tempo).
 3. Ele unifica mais de **820 mil exames reais** dos maiores bancos de dados hospitalares do mundo (**MIMIC-IV-ECG** nos EUA e **PTB-XL** na Alemanha) organizados em um banco de altíssima velocidade ([DuckDB](https://duckdb.org/)).
 
 ---

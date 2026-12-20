@@ -7,9 +7,9 @@ Bem-vindo à documentação do **CardioPredict Server**. Este diretório reúne 
 ## 📑 Guias Principais
 
 * 🎓 **[Guia do Iniciante — O CardioPredict em Linguagem Simples](guia_iniciante.md)**:
-  * Introdução acessível para quem não tem formação médica ou em processamento de sinais. Explica as 12 derivações com a analogia das câmeras, o motivo da filtragem, as 30 classes diagnósticas, DuckDB/HDF5 e um glossário de termos essenciais.
+  * Introdução acessível para quem não tem formação médica ou em processamento de sinais. Explica as 12 derivações com a analogia das câmeras, o motivo da filtragem, as 33 classes diagnósticas, DuckDB/HDF5 e um glossário de termos essenciais.
 * 🚀 **[Pipeline de Processamento e Tratamento de Dados](obsidian/pipeline_processamento_dados.md)**:
-  * Guia técnico e arquitetural completo sobre o tratamento de dados de ECG de ponta a ponta: ingestão das bases MIMIC-IV-ECG e PTB-XL, limpeza de códigos sentinela e limites AHA no DuckDB, filtragem digital de biossinais (0.5–45 Hz, notch 50/60 Hz, calibração em mV), motor ontológico multilabel (30 classes), particionamento no nível do paciente (80/10/10), persistência física em contêineres HDF5 e integração com PyTorch.
+  * Guia técnico e arquitetural completo sobre o tratamento de dados de ECG de ponta a ponta: ingestão das bases MIMIC-IV-ECG e PTB-XL, limpeza de códigos sentinela e limites AHA no DuckDB, filtragem digital de biossinais (0.5–45 Hz, notch 50/60 Hz, calibração em mV), motor ontológico multilabel (33 classes), particionamento no nível do paciente (80/10/10), persistência física em contêineres HDF5 e integração com PyTorch.
 
 ---
 

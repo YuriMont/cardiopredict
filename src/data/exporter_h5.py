@@ -409,6 +409,7 @@ def export_split_to_h5(
     total_valid = 0
     total_rejected = 0
     pos_counts = np.zeros(n_classes, dtype=np.float64)
+    active_counts = np.zeros(n_classes, dtype=np.float64)
 
     valid_uids_all: list[str] = []
     valid_indices_all: list[int] = []
@@ -459,7 +460,9 @@ def export_split_to_h5(
             weights_arr=wgt_cat,
             uids_batch=buf_uids,
         )
-        pos_counts[:] += np.sum(lbl_cat == 1.0, axis=0)
+        active_mask = wgt_cat > 0.0
+        active_counts[:] += np.sum(active_mask, axis=0)
+        pos_counts[:] += np.sum((lbl_cat == 1.0) & active_mask, axis=0)
 
         for idx_offset, uid in enumerate(buf_uids):
             valid_uids_all.append(uid)
@@ -569,9 +572,9 @@ def export_split_to_h5(
     # Grava qualquer resíduo restante no buffer
     flush_write_buffer()
 
-    # Persistência de pos_weights para o balanceamento de classes na loss function
+    # Persistência de pos_weights ignorando entradas mascaradas (`weight == 0.0`)
     if total_valid > 0:
-        neg_counts = float(total_valid) - pos_counts
+        neg_counts = np.maximum(active_counts - pos_counts, 0.0)
         pos_weights = np.where(
             pos_counts > 0,
             neg_counts / np.maximum(pos_counts, 1.0),

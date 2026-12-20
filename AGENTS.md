@@ -99,7 +99,7 @@ O repositório disponibiliza as seguintes habilidades (`skills`) em `.agents/ski
    * Não utilizar funções de ativação `Softmax` na saída para múltiplos diagnósticos simultâneos; utilizar saídas independentes por classe com `Sigmoid` e `BCEWithLogitsLoss`.
 4. **Otimização de Hiperparâmetros e Busca Bayesiana (Optuna / Grid Search)**:
    * **(1) Prevenção Rigorosa de Vazamento**: Todo loop de busca ou tuning DEVE respeitar estritamente a partição no nível do paciente. Nunca utilizar Cross-Validation aleatória ingênua que distribua exames do mesmo indivíduo entre treino e validação da busca.
-   * **(2) Métrica Alvo Clínica**: NUNCA otimizar parâmetros com base em acurácia pura (devido ao severo desbalanceamento das 30 patologias). As funções objetivo de busca devem maximizar métricas multilabel robustas: **Macro ROC-AUC** ou **Macro F1-Score** com calibração de limiar.
+   * **(2) Métrica Alvo Clínica**: NUNCA otimizar parâmetros com base em acurácia pura (devido ao severo desbalanceamento das 32 classes da Ontologia v4). As funções objetivo de busca devem maximizar métricas multilabel robustas: **Macro ROC-AUC** ou **Macro F1-Score** com calibração de limiar.
    * **(3) Escopo de Busca Inicial Eficiente**: Executar a exploração bayesiana inicial (com podas/pruning de trials inviáveis) em subconjuntos estratificados representativos ou com poucas épocas e *Early Stopping*, escalando apenas os hiperparâmetros campeões para o treinamento massivo de convergência.
 5. **Qualidade do Código**:
    * Tipagem estrita em todas as assinaturas de funções e métodos (`def fn(x: torch.Tensor) -> np.ndarray:`).

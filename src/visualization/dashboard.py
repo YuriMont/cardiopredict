@@ -18,6 +18,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 import duckdb
+import h5py
 import numpy as np
 import pandas as pd
 import plotly.express as px
@@ -36,13 +37,30 @@ from core.constants import (
     SUBCLASSES,
     SUPERCLASSES,
     TARGET_CLASSES,
+    XAI_REPORTS_DIR,
 )
+from data.dataset import CardioECGDataset
 from models.evaluation import (
     evaluate_checkpoint,
     load_metrics_report,
     metrics_json_path_for_checkpoint,
 )
 from processing.signal import load_raw_record, preprocess_ecg_for_cnn
+from xai import (
+    ECGExplainer,
+    create_ecg_xai_matplotlib_figure,
+    evaluate_anatomical_consistency,
+    evaluate_lead_faithfulness,
+    evaluate_temporal_faithfulness,
+    figure_to_png_bytes,
+    load_xai_benchmark_report,
+    plot_benchmark_comparison_plotly,
+    plot_ecg_xai_plotly,
+    plot_faithfulness_curves_plotly,
+    plot_lead_importance_plotly,
+    resolve_checkpoint_path,
+    run_xai_benchmark,
+)
 
 st.set_page_config(
     page_title="CardioPredict AI — Dashboard Multilabel & Biossinais",
@@ -123,7 +141,7 @@ def load_superclasses_summary(split_filter: str, dataset_filter: str) -> pd.Data
 def load_subclasses_distribution(
     split_filter: str, dataset_filter: str
 ) -> pd.DataFrame:
-    """Calcula a prevalência de cada uma das 25 subclasses no DuckDB."""
+    """Calcula a prevalência de cada uma das 28 subclasses no DuckDB."""
     con = get_duckdb_conn()
     where_clauses: list[str] = ["is_supervised_target = TRUE"]
 
@@ -1010,6 +1028,578 @@ def render_tab_model_metrics() -> None:
 
 
 # =============================================================================
+# Aba 7: Explicabilidade Clínica e Acadêmica (XAI)
+# =============================================================================
+@st.cache_resource
+def _load_cached_xai_explainer(model_key: str) -> ECGExplainer | None:
+    """Carrega e mantém em cache o explicador PyTorch do checkpoint selecionado."""
+    ckpt_path = resolve_checkpoint_path(model_key)
+    if not ckpt_path.exists():
+        return None
+    return ECGExplainer.from_checkpoint(ckpt_path)
+
+
+@st.cache_data(ttl=3600)
+def _load_h5_split_metadata(
+    split: str = "test",
+) -> tuple[np.ndarray, np.ndarray, list[str]]:
+    """Lê apenas rótulos, pesos e UIDs do HDF5 para filtragem rápida na Aba XAI."""
+    h5_path = PROCESSED_DATA_DIR / f"{split.lower()}.h5"
+    with h5py.File(str(h5_path), "r") as f:
+        ds_labels = f["labels"]
+        ds_weights = f["weights"]
+        ds_uids = f["ecg_uids"]
+        assert isinstance(ds_labels, h5py.Dataset)
+        assert isinstance(ds_weights, h5py.Dataset)
+        assert isinstance(ds_uids, h5py.Dataset)
+        labels = np.asarray(ds_labels[:], dtype=np.float32)
+        weights = np.asarray(ds_weights[:], dtype=np.float32)
+        uids = [
+            v.decode("ascii") if isinstance(v, bytes) else str(v) for v in ds_uids[:]
+        ]
+    return labels, weights, uids
+
+
+def _render_xai_clinical_mode() -> None:
+    """Submodo 1: Inspeção clínica interativa por exame no conjunto de teste."""
+    test_h5 = PROCESSED_DATA_DIR / "test.h5"
+    if not test_h5.exists():
+        st.warning(
+            "Contêiner `data/processed/test.h5` não encontrado. "
+            "Exporte os dados com `uv run python src/data/exporter_h5.py --split test`."
+        )
+        return
+
+    available_models = [
+        (key, label)
+        for key, label in [
+            ("hybrid", "ECGHybridResNetMambaMLP (Grad-CAM 1D + IG + Oclusão)"),
+            ("resnet", "ECGResNet1D (Grad-CAM 1D + IG + Oclusão)"),
+            ("mamba", "ECGMamba1D (Grad-CAM 1D + IG + Oclusão)"),
+            ("mlp", "ECGMLP (IG + Oclusão)"),
+        ]
+        if resolve_checkpoint_path(key).exists()
+    ]
+    if not available_models:
+        st.warning(
+            "Nenhum checkpoint encontrado em `checkpoints/`. "
+            "Treine um modelo com `uv run python main.py --train resnet`."
+        )
+        return
+
+    labels_all, weights_all, uids_all = _load_h5_split_metadata("test")
+
+    c_sel1, c_sel2, c_sel3 = st.columns([1.4, 1.3, 1.3])
+    with c_sel1:
+        model_key = st.selectbox(
+            "Modelo treinado:",
+            options=[k for k, _ in available_models],
+            format_func=lambda k: dict(available_models)[k],
+            key="xai_model_select",
+        )
+    with c_sel2:
+        filter_options = [
+            "Todas as Patologias",
+            "MI",
+            "AMI",
+            "IMI",
+            "LMI",
+            "AFIB",
+            "CLBBB",
+            "CRBBB",
+            "LVH",
+            "STTC",
+            "CD",
+            "HYP",
+            "NORM",
+        ]
+        pathology_filter = st.selectbox(
+            "Filtrar exames de teste por laudo real:",
+            options=filter_options,
+            index=1,
+            key="xai_pathology_filter",
+        )
+    with c_sel3:
+        only_confirmed = st.checkbox(
+            "Priorizar rótulos confirmados (weight = 1.0)",
+            value=True,
+            key="xai_only_confirmed",
+        )
+
+    if pathology_filter == "Todas as Patologias":
+        candidate_indices = np.arange(min(200, len(uids_all)), dtype=np.int64)
+    else:
+        cls_i = TARGET_CLASSES.index(pathology_filter)
+        pos_mask = labels_all[:, cls_i] >= 0.5
+        if only_confirmed:
+            conf_mask = pos_mask & (weights_all[:, cls_i] >= 0.99)
+            candidate_indices = (
+                np.where(conf_mask)[0][:150]
+                if np.any(conf_mask)
+                else np.where(pos_mask)[0][:150]
+            )
+        else:
+            candidate_indices = np.where(pos_mask)[0][:150]
+
+    if candidate_indices.size == 0:
+        st.info("Nenhum exame encontrado em `test.h5` para esse filtro.")
+        return
+
+    def _fmt_exam(idx_val: int) -> str:
+        gt = [
+            TARGET_CLASSES[i]
+            for i in range(len(TARGET_CLASSES))
+            if labels_all[idx_val, i] >= 0.5
+        ]
+        gt_txt = ", ".join(gt[:5]) + ("..." if len(gt) > 5 else "")
+        return f"[{idx_val}] {uids_all[idx_val]} | {gt_txt or 'Sem achado'}"
+
+    selected_idx = int(
+        st.selectbox(
+            "Exame da partição `test` (zero data leakage):",
+            options=[int(i) for i in candidate_indices],
+            format_func=_fmt_exam,
+            key="xai_exam_select",
+        )
+    )
+
+    explainer = _load_cached_xai_explainer(model_key)
+    if explainer is None:
+        st.error(f"Falha ao carregar o checkpoint do modelo '{model_key}'.")
+        return
+
+    ds = CardioECGDataset(split="test", standardize=False)
+    try:
+        signal_raw, labels_t, _ = ds[selected_idx]
+        uid_str = ds.get_uid(selected_idx)
+    finally:
+        ds.close()
+
+    signal_mv = signal_raw.numpy()
+    gt_classes = [
+        TARGET_CLASSES[i]
+        for i in range(len(TARGET_CLASSES))
+        if float(labels_t[i].item()) >= 0.5
+    ]
+
+    pred_info = explainer.predict(signal_raw, apply_standardize=True)
+    pred_rows = pred_info["predicted_classes"]
+    default_target = (
+        pathology_filter
+        if pathology_filter in TARGET_CLASSES
+        else str(pred_info["top_class_name"])
+    )
+
+    c_cfg1, c_cfg2, c_cfg3, c_cfg4 = st.columns([1.2, 1.3, 1.0, 1.0])
+    with c_cfg1:
+        target_class_name = st.selectbox(
+            "Patologia alvo da explicação:",
+            options=list(TARGET_CLASSES),
+            index=list(TARGET_CLASSES).index(default_target),
+            key="xai_target_class",
+        )
+    with c_cfg2:
+        method_labels = {
+            "gradcam": "Grad-CAM 1D (Temporal)",
+            "integrated_gradients": "Integrated Gradients (12D + Tempo)",
+            "lead_occlusion": "Lead Occlusion (Contrafactual 12D)",
+        }
+        supported = list(explainer.supported_methods)
+        method_choice = st.selectbox(
+            "Método de Explicabilidade:",
+            options=supported,
+            format_func=lambda m: method_labels.get(str(m), str(m)),
+            key="xai_method_select",
+        )
+        if not explainer.supports_gradcam:
+            st.caption(
+                "ℹ️ `ECGMLP` não possui mapa temporal pós-flatten; Grad-CAM 1D fica oculto."
+            )
+    with c_cfg3:
+        start_sec = float(
+            st.slider(
+                "Início (s):",
+                min_value=0.0,
+                max_value=8.0,
+                value=0.0,
+                step=0.5,
+                key="xai_start_sec",
+            )
+        )
+    with c_cfg4:
+        duration_sec = float(
+            st.slider(
+                "Janela (s):",
+                min_value=2.0,
+                max_value=10.0,
+                value=4.0,
+                step=1.0,
+                key="xai_duration_sec",
+            )
+        )
+
+    ig_steps = 24
+    if method_choice == "integrated_gradients":
+        ig_steps = int(
+            st.slider(
+                "Passos de integração (Integrated Gradients):",
+                min_value=8,
+                max_value=64,
+                value=24,
+                step=8,
+                key="xai_ig_steps",
+            )
+        )
+
+    with st.spinner(
+        f"Calculando {method_labels.get(method_choice, method_choice)} para {explainer.model_name}..."
+    ):
+        explanation = explainer.explain(
+            signal=signal_raw,
+            class_target=target_class_name,
+            method=method_choice,
+            ig_steps=ig_steps,
+            apply_standardize=True,
+        )
+        temp_faith = (
+            evaluate_temporal_faithfulness(
+                explainer=explainer,
+                signal=signal_raw,
+                class_target=target_class_name,
+                temporal_importance=explanation.temporal_importance,
+                apply_standardize=True,
+            )
+            if explanation.temporal_importance is not None
+            else None
+        )
+        lead_faith = (
+            evaluate_lead_faithfulness(
+                explainer=explainer,
+                signal=signal_raw,
+                class_target=target_class_name,
+                lead_importance=explanation.lead_importance,
+                apply_standardize=True,
+            )
+            if explanation.lead_importance is not None
+            else None
+        )
+        anat = (
+            evaluate_anatomical_consistency(
+                target_class_name, explanation.lead_importance
+            )
+            if explanation.lead_importance is not None
+            else None
+        )
+
+    # KPIs clínicos do exame
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric(
+        f"Probabilidade ({target_class_name})",
+        f"{explanation.probability * 100:.1f}%",
+        delta=f"Limiar: {explanation.threshold * 100:.1f}%",
+    )
+    k2.metric(
+        "Decisão do Modelo",
+        "POSITIVO" if explanation.predicted_positive else "NEGATIVO",
+        delta="Presente no Laudo Real"
+        if target_class_name in gt_classes
+        else "Ausente no Laudo Real",
+    )
+    if temp_faith is not None:
+        k3.metric(
+            "Fidelidade Temporal (Net↑)",
+            f"{temp_faith.net_gain_vs_random:+.3f}",
+            delta=f"Del={temp_faith.deletion_auc:.3f} | Ins={temp_faith.insertion_auc:.3f}",
+        )
+    elif lead_faith is not None:
+        k3.metric(
+            "Fidelidade 12D (Net↑)",
+            f"{lead_faith.net_gain_vs_random:+.3f}",
+            delta=f"Del={lead_faith.deletion_auc:.3f} | Ins={lead_faith.insertion_auc:.3f}",
+        )
+    else:
+        k3.metric("Logit Bruto", f"{explanation.logit:+.3f}")
+
+    if anat is not None:
+        k4.metric(
+            "Território Anatômico",
+            f"{anat['territory_mass'] * 100:.1f}%",
+            delta=f"{anat['mass_enrichment']:.2f}x acaso ({', '.join(anat['expected_leads'])})",
+        )
+    elif "convergence_delta" in explanation.metadata:
+        k4.metric(
+            "Erro de Completude (IG)",
+            f"{float(explanation.metadata['convergence_delta']):.4f}",
+            delta="Axioma f(x) - f(0)",
+        )
+    else:
+        top_l = explanation.top_leads(k=1)
+        k4.metric(
+            "Derivação Principal",
+            top_l[0]["lead"] if top_l else "Temporal 12D",
+            delta=f"Logit: {explanation.logit:+.2f}",
+        )
+
+    st.caption(
+        f"**Exame:** `{uid_str}` | **Laudo Real:** `{', '.join(gt_classes) if gt_classes else 'Sem achado positivo'}`"
+    )
+
+    # 1. Traçado de 12 Derivações com Heatmap XAI
+    fig_ecg = plot_ecg_xai_plotly(
+        signal_mv=signal_mv,
+        explanation=explanation,
+        start_sec=start_sec,
+        duration_sec=duration_sec,
+        exam_label=uid_str,
+    )
+    st.plotly_chart(fig_ecg, use_container_width=True)
+
+    # 2. Importância por Derivação + Curvas de Fidelidade lado a lado
+    c_bot1, c_bot2 = st.columns(2)
+    with c_bot1:
+        fig_leads = plot_lead_importance_plotly(explanation)
+        st.plotly_chart(fig_leads, use_container_width=True)
+    with c_bot2:
+        active_faith = temp_faith if temp_faith is not None else lead_faith
+        if active_faith is not None:
+            fig_faith = plot_faithfulness_curves_plotly(active_faith)
+            st.plotly_chart(fig_faith, use_container_width=True)
+        else:
+            st.info("Curvas de fidelidade indisponíveis para este método.")
+
+    # 3. Tabela de Predições Multilabel + Download 300 DPI
+    c_dl1, c_dl2 = st.columns([1.8, 1.0])
+    with c_dl1, st.expander("📋 Top 10 Predições Multilabel do Modelo neste Exame"):
+        df_preds = pd.DataFrame(pred_rows[:10])
+        df_preds["no_laudo_real"] = df_preds["class_name"].isin(gt_classes)
+        st.dataframe(
+            pd.DataFrame(
+                df_preds[
+                    [
+                        "class_name",
+                        "probability",
+                        "threshold",
+                        "predicted_positive",
+                        "no_laudo_real",
+                    ]
+                ]
+            ).rename(
+                columns={
+                    "class_name": "Patologia",
+                    "probability": "Probabilidade",
+                    "threshold": "Limiar",
+                    "predicted_positive": "Previsto+",
+                    "no_laudo_real": "Real+",
+                }
+            ),
+            use_container_width=True,
+            hide_index=True,
+        )
+    with c_dl2:
+        pub_fig = create_ecg_xai_matplotlib_figure(
+            signal_mv=signal_mv,
+            explanation=explanation,
+            start_sec=start_sec,
+            duration_sec=min(10.0 - start_sec, max(duration_sec, 4.0)),
+            exam_label=uid_str,
+            ground_truth_labels=gt_classes,
+        )
+        png_bytes = figure_to_png_bytes(pub_fig, dpi=300)
+        st.download_button(
+            label="⬇️ Baixar Figura 300 DPI (PNG)",
+            data=png_bytes,
+            file_name=f"xai_{uid_str}_{model_key}_{target_class_name}_{method_choice}.png",
+            mime="image/png",
+            use_container_width=True,
+        )
+
+
+def _render_xai_academic_benchmark_mode() -> None:
+    """Submodo 2: Benchmark quantitativo acadêmico comparando MLP, ResNet1D e Mamba1D."""
+    st.markdown(
+        "Compara objetivamente a fidelidade (**Deletion/Insertion AUC** e **Net Gain vs Random**), "
+        "a **plausibilidade anatômica clínica** e a **concordância entre arquiteturas** sobre "
+        "exames estratificados da partição `test`."
+    )
+
+    bench_path = XAI_REPORTS_DIR / "xai_benchmark_test.json"
+
+    with st.expander(
+        "⚙️ Executar Novo Benchmark Quantitativo (GPU/CPU)",
+        expanded=not bench_path.exists(),
+    ):
+        c_b1, c_b2, c_b3 = st.columns(3)
+        with c_b1:
+            n_samples = int(
+                st.slider(
+                    "Pares (exame, classe) no teste:",
+                    min_value=10,
+                    max_value=100,
+                    value=30,
+                    step=10,
+                    key="xai_bench_n_samples",
+                )
+            )
+        with c_b2:
+            ig_steps = int(
+                st.slider(
+                    "Passos IG:",
+                    min_value=16,
+                    max_value=64,
+                    value=24,
+                    step=8,
+                    key="xai_bench_ig_steps",
+                )
+            )
+        with c_b3:
+            bench_options = ["mlp", "resnet", "mamba", "hybrid"]
+            bench_default = [
+                k for k in bench_options if resolve_checkpoint_path(k).exists()
+            ] or ["mlp", "resnet", "mamba"]
+            selected_models = st.multiselect(
+                "Modelos avaliados:",
+                options=bench_options,
+                default=bench_default,
+                key="xai_bench_models",
+            )
+        if st.button("🚀 Rodar Benchmark XAI agora", key="xai_run_bench_btn"):
+            if not selected_models:
+                st.warning("Selecione ao menos um modelo.")
+            else:
+                with st.spinner(
+                    f"Executando benchmark XAI em {n_samples} pares de `test.h5`..."
+                ):
+                    try:
+                        run_xai_benchmark(
+                            models=selected_models,
+                            split="test",
+                            n_samples=n_samples,
+                            ig_steps=ig_steps,
+                            output_dir=XAI_REPORTS_DIR,
+                            show_progress=False,
+                        )
+                        st.success("Benchmark salvo com sucesso em `reports/xai/`!")
+                    except (FileNotFoundError, ValueError, RuntimeError) as exc:
+                        st.error(f"Erro ao executar benchmark XAI: {exc}")
+
+    if not bench_path.exists():
+        st.info(
+            "Nenhum relatório salvo em `reports/xai/xai_benchmark_test.json`. "
+            "Clique acima ou execute `uv run python main.py --xai-benchmark --n-samples 50`."
+        )
+        return
+
+    report = load_xai_benchmark_report(bench_path)
+    st.caption(
+        f"**Split:** `{report.get('split')}` | **Pares avaliados:** `{report.get('n_samples')}` | "
+        f"**Modelos:** `{', '.join(report.get('models_evaluated', []))}` | "
+        f"**Tempo:** `{float(report.get('elapsed_seconds', 0.0)):.1f}s`"
+    )
+
+    fig_cmp = plot_benchmark_comparison_plotly(report)
+    st.plotly_chart(fig_cmp, use_container_width=True)
+
+    summary_rows = report.get("summary_rows", [])
+    if summary_rows:
+        st.markdown(
+            "#### 📋 Tabela Consolidada de Fidelidade e Plausibilidade Anatômica"
+        )
+        df_sum = pd.DataFrame(summary_rows)
+        cols = [
+            "model",
+            "method",
+            "n_evaluated",
+            "tp_rate",
+            "temporal_deletion_auc",
+            "temporal_insertion_auc",
+            "temporal_net_gain_vs_random",
+            "lead_deletion_auc",
+            "lead_insertion_auc",
+            "lead_net_gain_vs_random",
+            "anatomical_territory_mass",
+            "anatomical_top3_hit_rate",
+            "mean_time_ms",
+        ]
+        present_cols = [c for c in cols if c in df_sum.columns]
+        st.dataframe(
+            pd.DataFrame(df_sum[present_cols]).rename(
+                columns={
+                    "model": "Modelo",
+                    "method": "Método",
+                    "n_evaluated": "N",
+                    "tp_rate": "Taxa TP",
+                    "temporal_deletion_auc": "Temp Del↓",
+                    "temporal_insertion_auc": "Temp Ins↑",
+                    "temporal_net_gain_vs_random": "Temp Net↑",
+                    "lead_deletion_auc": "Lead Del↓",
+                    "lead_insertion_auc": "Lead Ins↑",
+                    "lead_net_gain_vs_random": "Lead Net↑",
+                    "anatomical_territory_mass": "Massa Anat.",
+                    "anatomical_top3_hit_rate": "Top3 Hit",
+                    "mean_time_ms": "Tempo (ms)",
+                }
+            ),
+            use_container_width=True,
+            hide_index=True,
+        )
+
+    c_ag1, c_ag2 = st.columns(2)
+    with c_ag1:
+        intra = report.get("intra_model_agreement", {})
+        if intra:
+            st.markdown("#### 🔗 Concordância Intra-Modelo")
+            df_intra = pd.DataFrame(
+                [
+                    {
+                        "Modelo": m,
+                        "IG vs Oclusão (Spearman 12D)": v.get(
+                            "ig_vs_occlusion_lead_spearman"
+                        ),
+                        "Grad-CAM vs IG (Pearson 200ms)": v.get(
+                            "gradcam_vs_ig_temporal_pearson"
+                        ),
+                    }
+                    for m, v in intra.items()
+                ]
+            )
+            st.dataframe(df_intra, use_container_width=True, hide_index=True)
+
+    with c_ag2:
+        cross = report.get("cross_model_agreement", [])
+        if cross:
+            st.markdown("#### 🤝 Concordância Inter-Modelos")
+            df_cross = pd.DataFrame(cross).rename(
+                columns={
+                    "pair": "Par de Modelos",
+                    "ig_lead_spearman": "IG Deriv. (ρ)",
+                    "occlusion_lead_spearman": "Oclusão Deriv. (ρ)",
+                    "ig_temporal_pearson": "IG Temp. (r)",
+                    "gradcam_temporal_pearson": "Grad-CAM (r)",
+                }
+            )
+            st.dataframe(df_cross, use_container_width=True, hide_index=True)
+
+
+def render_tab_xai() -> None:
+    """Aba 7: Explicabilidade Clínica e Acadêmica (Grad-CAM 1D, IG e Lead Occlusion)."""
+    st.subheader("🔎 Explicabilidade Clínica e Acadêmica (XAI)")
+    mode = st.radio(
+        "Modo de Análise:",
+        options=[
+            "🩺 Inspeção Clínica por Exame",
+            "🔬 Benchmark Acadêmico (MLP vs ResNet vs Mamba)",
+        ],
+        horizontal=True,
+        key="xai_tab_mode",
+    )
+    st.divider()
+    if mode.startswith("🩺"):
+        _render_xai_clinical_mode()
+    else:
+        _render_xai_academic_benchmark_mode()
+
+
+# =============================================================================
 # Função Principal (Main)
 # =============================================================================
 def main() -> None:
@@ -1048,7 +1638,7 @@ def main() -> None:
     df_exams = list_available_exams_with_signals(limit=100)
 
     # 4. Renderiza Abas Analíticas
-    tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs(
+    tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs(
         [
             "📊 1. Taxonomia (5+25 Classes)",
             "⚖️ 2. Incerteza Diagnóstica",
@@ -1056,6 +1646,7 @@ def main() -> None:
             "⚡ 4. Ondas 12 Derivações (mV)",
             "📋 5. Consultas DuckDB",
             "🤖 6. Métricas dos Modelos",
+            "🔎 7. Explicabilidade (XAI)",
         ]
     )
 
@@ -1071,6 +1662,8 @@ def main() -> None:
         render_tab_duckdb_explorer()
     with tab6:
         render_tab_model_metrics()
+    with tab7:
+        render_tab_xai()
 
 
 if __name__ == "__main__":

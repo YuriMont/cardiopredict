@@ -28,6 +28,8 @@ from core.constants import (
     DEFAULT_DB_PATH,
     PROCESSED_DATA_DIR,
     PROJECT_ROOT,
+    TARGET_CLASSES,
+    XAI_REPORTS_DIR,
 )
 
 
@@ -113,7 +115,11 @@ def run_unit_tests() -> None:
             sys.executable,
             "-m",
             "unittest",
-            "tests/test_data_pipeline.py",
+            "discover",
+            "-s",
+            "tests",
+            "-p",
+            "test_*.py",
         ],
         cwd=PROJECT_ROOT,
         check=False,
@@ -233,9 +239,12 @@ def run_model_pipeline(
 
     from data.dataset import CardioECGDataset
     from models import (
+        HYBRID_MLP_DIMS_MAP,
+        run_hybrid_tuning,
         run_mamba_tuning,
         run_mlp_tuning,
         run_resnet_tuning,
+        train_and_evaluate_hybrid,
         train_and_evaluate_mamba,
         train_and_evaluate_mlp,
         train_and_evaluate_resnet,
@@ -246,20 +255,28 @@ def run_model_pipeline(
         canonical_model = "resnet"
     elif normalized in {"mamba", "mamba1d"}:
         canonical_model = "mamba"
+    elif normalized in {
+        "hybrid",
+        "hybrid1d",
+        "resnet_mamba_mlp",
+        "ecghybrid",
+        "ecghybridresnetmambamlp",
+    }:
+        canonical_model = "hybrid"
     elif normalized == "mlp":
         canonical_model = "mlp"
     else:
         print(
-            f"\n⚠️ O modelo '{model_name}' está em desenvolvimento. "
-            "Modelos implementados atualmente: ['mlp', 'resnet', 'mamba'].\n"
+            f"\n⚠️ O modelo '{model_name}' não foi reconhecido. "
+            "Modelos implementados atualmente: ['mlp', 'resnet', 'mamba', 'hybrid'].\n"
         )
         return
 
-    # Batch padrão ajustado por arquitetura (128 para ResNet/Mamba na RTX 3050 8 GB; 256 para MLP)
+    # Batch padrão ajustado por arquitetura (128 para ResNet/Mamba/Hybrid na RTX 3050 8 GB; 256 para MLP)
     resolved_batch_size = (
         batch_size
         if batch_size is not None
-        else (128 if canonical_model in {"resnet", "mamba"} else 256)
+        else (128 if canonical_model in {"resnet", "mamba", "hybrid"} else 256)
     )
 
     if canonical_model == "resnet":
@@ -277,6 +294,20 @@ def run_model_pipeline(
             "n_layers": 4,
             "d_state": 16,
             "dropout": 0.2,
+            "learning_rate": 1e-3,
+        }
+    elif canonical_model == "hybrid":
+        best_config = {
+            "base_channels": 64,
+            "resnet_layers": (2, 2, 2),
+            "kernel_size": 7,
+            "use_se": True,
+            "d_model": 256,
+            "n_mamba_layers": 3,
+            "d_state": 16,
+            "mlp_hidden_dims": (512, 256),
+            "use_resnet_skip": True,
+            "dropout": 0.25,
             "learning_rate": 1e-3,
         }
     else:
@@ -415,6 +446,34 @@ def run_model_pipeline(
                 "dropout": float(study.best_params.get("dropout", 0.2)),
                 "learning_rate": float(study.best_params.get("lr", 1e-3)),
             }
+        elif canonical_model == "hybrid":
+            study = run_hybrid_tuning(
+                train_loader=train_loader,
+                val_loader=val_loader,
+                n_trials=trials,
+                epochs_per_trial=epochs_per_trial,
+                device=device,
+                pos_weights=train_full_ds.pos_weights,
+                use_amp=True,
+                show_progress=True,
+                use_augment=use_augment,
+            )
+            best_mlp = HYBRID_MLP_DIMS_MAP.get(
+                str(study.best_params.get("mlp_hidden_dims", "512_256")), (512, 256)
+            )
+            best_config = {
+                "base_channels": int(study.best_params.get("base_channels", 64)),
+                "resnet_layers": (2, 2, 2),
+                "kernel_size": int(study.best_params.get("kernel_size", 7)),
+                "use_se": True,
+                "d_model": int(study.best_params.get("d_model", 256)),
+                "n_mamba_layers": int(study.best_params.get("n_mamba_layers", 3)),
+                "d_state": int(study.best_params.get("d_state", 16)),
+                "mlp_hidden_dims": best_mlp,
+                "use_resnet_skip": bool(study.best_params.get("use_resnet_skip", True)),
+                "dropout": float(study.best_params.get("dropout", 0.25)),
+                "learning_rate": float(study.best_params.get("lr", 1e-3)),
+            }
         else:
             study = run_mlp_tuning(
                 train_loader=train_loader,
@@ -479,6 +538,25 @@ def run_model_pipeline(
             standardize_mode=standardize_mode,
             use_augment=use_augment,
         )
+    elif canonical_model == "hybrid":
+        results = train_and_evaluate_hybrid(
+            epochs=epochs,
+            batch_size=resolved_batch_size,
+            learning_rate=float(best_config["learning_rate"]),
+            base_channels=int(best_config["base_channels"]),
+            resnet_layers=best_config["resnet_layers"],
+            kernel_size=int(best_config["kernel_size"]),
+            use_se=bool(best_config["use_se"]),
+            d_model=int(best_config["d_model"]),
+            n_mamba_layers=int(best_config["n_mamba_layers"]),
+            d_state=int(best_config["d_state"]),
+            mlp_hidden_dims=best_config["mlp_hidden_dims"],
+            use_resnet_skip=bool(best_config["use_resnet_skip"]),
+            dropout=float(best_config["dropout"]),
+            num_workers=num_workers,
+            standardize_mode=standardize_mode,
+            use_augment=use_augment,
+        )
     else:
         results = train_and_evaluate_mlp(
             epochs=epochs,
@@ -535,7 +613,7 @@ def show_model_metrics(
     batch_size: int = 512,
     num_workers: int | None = None,
 ) -> None:
-    """Exibe no terminal o relatório completo (globais + 30 classes) do checkpoint salvo."""
+    """Exibe no terminal o relatório completo (globais + 33 classes) do checkpoint salvo."""
     from models.evaluation import (
         evaluate_checkpoint,
         load_metrics_report,
@@ -550,6 +628,9 @@ def show_model_metrics(
         "resnet1d": CHECKPOINTS_DIR / "ecgresnet1d_best.pt",
         "mamba": CHECKPOINTS_DIR / "ecgmamba1d_best.pt",
         "mamba1d": CHECKPOINTS_DIR / "ecgmamba1d_best.pt",
+        "hybrid": CHECKPOINTS_DIR / "ecghybrid_best.pt",
+        "hybrid1d": CHECKPOINTS_DIR / "ecghybrid_best.pt",
+        "resnet_mamba_mlp": CHECKPOINTS_DIR / "ecghybrid_best.pt",
     }
     ckpt_path = ckpt_map.get(normalized, Path(model_name))
     if not ckpt_path.exists():
@@ -580,6 +661,321 @@ def show_model_metrics(
     print_detailed_metrics_report(report)
 
 
+def run_xai_exam_cli(
+    model_name: str = "resnet",
+    split: str = "test",
+    exam_idx: int | None = None,
+    ecg_uid: str | None = None,
+    target_class: str | None = None,
+    method: str = "all",
+    ig_steps: int = 32,
+    output_dir: Path | str = XAI_REPORTS_DIR,
+) -> None:
+    """Executa explicabilidade clínica/acadêmica (XAI) em um exame real do HDF5."""
+    import json
+
+    import h5py
+    import numpy as np
+
+    from data.dataset import CardioECGDataset
+    from xai import (
+        ECGExplainer,
+        create_ecg_xai_matplotlib_figure,
+        create_model_comparison_matplotlib_figure,
+        evaluate_anatomical_consistency,
+        evaluate_lead_faithfulness,
+        evaluate_temporal_faithfulness,
+        resolve_checkpoint_path,
+        resolve_class_index,
+        save_ecg_xai_figure,
+    )
+
+    h5_path = PROCESSED_DATA_DIR / f"{split.lower()}.h5"
+    if not h5_path.exists():
+        print(f"\n❌ Contêiner HDF5 não encontrado em: {h5_path}\n")
+        return
+
+    # Resolve índice do exame (por ecg_uid ou exam_idx)
+    resolved_idx = 0 if exam_idx is None else max(0, int(exam_idx))
+    if ecg_uid is not None:
+        with h5py.File(str(h5_path), "r") as f:
+            ds_uids = f["ecg_uids"]
+            assert isinstance(ds_uids, h5py.Dataset)
+            uids_raw = ds_uids[:]
+        target_uid = ecg_uid.strip()
+        found_idx: int | None = None
+        for idx_i, raw_val in enumerate(uids_raw):
+            decoded = (
+                raw_val.decode("ascii") if isinstance(raw_val, bytes) else str(raw_val)
+            )
+            if decoded == target_uid:
+                found_idx = idx_i
+                break
+        if found_idx is None:
+            print(f"\n❌ Exame '{target_uid}' não encontrado em {h5_path}.\n")
+            return
+        resolved_idx = found_idx
+
+    ds = CardioECGDataset(split=split, standardize=False)
+    try:
+        if resolved_idx >= len(ds):
+            print(
+                f"\n❌ Índice {resolved_idx} fora dos limites de '{split}.h5' (total: {len(ds)}).\n"
+            )
+            return
+        signal_raw, labels_t, _weights_t = ds[resolved_idx]
+        uid_str = ds.get_uid(resolved_idx)
+    finally:
+        ds.close()
+
+    labels_np = labels_t.numpy()
+    gt_classes = [
+        TARGET_CLASSES[i] for i in range(len(TARGET_CLASSES)) if labels_np[i] >= 0.5
+    ]
+    signal_mv = signal_raw.numpy()
+
+    normalized_model = model_name.lower().strip()
+    model_list = (
+        ["mlp", "resnet", "mamba", "hybrid"]
+        if normalized_model == "all"
+        else [normalized_model]
+    )
+
+    out_dir = Path(output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    comparison_ig: dict[str, Any] = {}
+    resolved_class_idx: int | None = None
+    resolved_class_name: str | None = None
+
+    if target_class is not None:
+        resolved_class_idx, resolved_class_name = resolve_class_index(target_class)
+
+    print("\n" + "=" * 92)
+    print(
+        f" 🔎 EXPLICAÇÃO CLÍNICA & ACADÊMICA (XAI) — Exame: {uid_str} (idx={resolved_idx}, split={split})"
+    )
+    print(
+        f" • Laudo Real (Ground Truth): {', '.join(gt_classes) if gt_classes else 'Sem achado positivo'}"
+    )
+    print("=" * 92)
+
+    for m_key in model_list:
+        ckpt_path = resolve_checkpoint_path(m_key)
+        if not ckpt_path.exists():
+            print(f"⚠️ Checkpoint não encontrado para '{m_key}': {ckpt_path}")
+            continue
+
+        explainer = ECGExplainer.from_checkpoint(ckpt_path)
+        pred_info = explainer.predict(signal_raw, apply_standardize=True)
+
+        if resolved_class_idx is None:
+            resolved_class_idx = int(pred_info["top_class_idx"])
+            resolved_class_name = str(pred_info["top_class_name"])
+        assert resolved_class_name is not None
+
+        norm_method = method.lower().strip()
+        if norm_method == "all":
+            methods_to_run = list(explainer.supported_methods)
+        elif norm_method in {"gradcam", "grad-cam", "grad_cam"}:
+            if not explainer.supports_gradcam:
+                print(
+                    f"\n⚠️ {explainer.model_name}: Grad-CAM 1D não é suportado nesta arquitetura (sem mapa temporal pós-flatten)."
+                )
+                continue
+            methods_to_run = ["gradcam"]
+        elif norm_method in {"ig", "integrated_gradients", "integrated-gradients"}:
+            methods_to_run = ["integrated_gradients"]
+        elif norm_method in {"occlusion", "lead_occlusion", "lead-occlusion"}:
+            methods_to_run = ["lead_occlusion"]
+        else:
+            print(
+                f"\n❌ Método XAI desconhecido: '{method}'. Use gradcam, ig, occlusion ou all.\n"
+            )
+            return
+
+        print(
+            f"\n 🤖 Modelo: {explainer.model_name} | Classe Alvo: {resolved_class_name}"
+        )
+        model_summary: dict[str, Any] = {
+            "ecg_uid": uid_str,
+            "exam_idx": resolved_idx,
+            "split": split,
+            "ground_truth": gt_classes,
+            "model": explainer.model_name,
+            "class_name": resolved_class_name,
+            "methods": {},
+        }
+
+        for meth in methods_to_run:
+            res = explainer.explain(
+                signal=signal_raw,
+                class_target=resolved_class_idx,
+                method=meth,
+                ig_steps=ig_steps,
+                apply_standardize=True,
+            )
+            if meth == "integrated_gradients":
+                comparison_ig[m_key] = res
+
+            status = "POSITIVO" if res.predicted_positive else "NEGATIVO"
+            print(
+                f"   ▸ Método: {meth:<20} | p={res.probability:.4f} (limiar={res.threshold:.2f}, {status})"
+            )
+
+            entry_dict = res.to_dict(include_arrays=False)
+
+            if res.lead_importance is not None:
+                top_str = ", ".join(
+                    f"{t['lead']} ({t['importance'] * 100:.1f}%)"
+                    for t in res.top_leads(k=5)
+                )
+                print(f"     • Top 5 Derivações: {top_str}")
+                anat = evaluate_anatomical_consistency(
+                    resolved_class_name, res.lead_importance
+                )
+                if anat is not None:
+                    entry_dict["anatomical_consistency"] = anat
+                    print(
+                        f"     • Território Clínico ({', '.join(anat['expected_leads'])}): "
+                        f"massa={anat['territory_mass'] * 100:.1f}% "
+                        f"({anat['mass_enrichment']:.2f}x acaso) | Top3 Hit={anat['top3_hits']}/3"
+                    )
+
+            if res.temporal_importance is not None:
+                tf = evaluate_temporal_faithfulness(
+                    explainer=explainer,
+                    signal=signal_raw,
+                    class_target=resolved_class_idx,
+                    temporal_importance=res.temporal_importance,
+                    apply_standardize=True,
+                )
+                entry_dict["temporal_faithfulness"] = tf.to_dict(include_curves=False)
+                print(
+                    f"     • Fidelidade Temporal: Del AUC={tf.deletion_auc:.4f} | "
+                    f"Ins AUC={tf.insertion_auc:.4f} | Net Gain vs Random={tf.net_gain_vs_random:+.4f}"
+                )
+
+            if res.lead_importance is not None:
+                lf = evaluate_lead_faithfulness(
+                    explainer=explainer,
+                    signal=signal_raw,
+                    class_target=resolved_class_idx,
+                    lead_importance=res.lead_importance,
+                    apply_standardize=True,
+                )
+                entry_dict["lead_faithfulness"] = lf.to_dict(include_curves=False)
+                print(
+                    f"     • Fidelidade 12D:      Del AUC={lf.deletion_auc:.4f} | "
+                    f"Ins AUC={lf.insertion_auc:.4f} | Net Gain vs Random={lf.net_gain_vs_random:+.4f}"
+                )
+
+            fig = create_ecg_xai_matplotlib_figure(
+                signal_mv=signal_mv,
+                explanation=res,
+                exam_label=uid_str,
+                ground_truth_labels=gt_classes,
+            )
+            fig_path = (
+                out_dir / f"xai_{uid_str}_{m_key}_{resolved_class_name}_{meth}.png"
+            )
+            save_ecg_xai_figure(fig, fig_path, dpi=300)
+            entry_dict["figure_path"] = str(fig_path)
+            print(f"     • Figura 300 DPI salva: {fig_path}")
+            model_summary["methods"][meth] = entry_dict
+
+        json_out = out_dir / f"xai_{uid_str}_{m_key}_{resolved_class_name}.json"
+        json_out.write_text(
+            json.dumps(model_summary, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        print(f"   📄 Resumo JSON salvo: {json_out}")
+
+    if len(comparison_ig) >= 2 and resolved_class_name is not None:
+        # Escolhe a derivação de maior peso médio para a figura comparativa
+        mean_leads = np.mean(
+            [
+                np.asarray(r.lead_importance, dtype=np.float32)
+                for r in comparison_ig.values()
+                if r.lead_importance is not None
+            ],
+            axis=0,
+        )
+        best_lead_idx = int(np.argmax(mean_leads))
+        cmp_fig = create_model_comparison_matplotlib_figure(
+            signal_mv=signal_mv,
+            explanations_by_model=comparison_ig,
+            lead_idx=best_lead_idx,
+            exam_label=uid_str,
+        )
+        cmp_path = out_dir / f"xai_{uid_str}_comparison_{resolved_class_name}.png"
+        save_ecg_xai_figure(cmp_fig, cmp_path, dpi=300)
+        print(f"\n 🏆 Figura Comparativa 300 DPI salva: {cmp_path}")
+
+    print("=" * 92 + "\n")
+
+
+def run_xai_benchmark_cli(
+    models: list[str] | None = None,
+    split: str = "test",
+    n_samples: int = 50,
+    ig_steps: int = 32,
+    output_dir: Path | str = XAI_REPORTS_DIR,
+) -> None:
+    """Executa o benchmark acadêmico quantitativo de XAI e imprime o relatório."""
+    from xai import format_benchmark_report, run_xai_benchmark
+
+    resolved_models = models if models else ["mlp", "resnet", "mamba", "hybrid"]
+    report = run_xai_benchmark(
+        models=resolved_models,
+        split=split,
+        n_samples=n_samples,
+        ig_steps=ig_steps,
+        output_dir=output_dir,
+        show_progress=True,
+    )
+    print(format_benchmark_report(report))
+
+
+def choose_and_run_xai() -> None:
+    """Menu interativo para a etapa de Explicabilidade (XAI)."""
+    print("\n" + "=" * 65)
+    print(" 🔎 EXPLICABILIDADE CLÍNICA E ACADÊMICA (XAI)")
+    print("=" * 65)
+    print(
+        " [1] 🩺 Explicar Exame do Conjunto de Teste (ResNet-1D: Grad-CAM + IG + Oclusão)"
+    )
+    print(
+        " [2] 🐍 Explicar Exame do Conjunto de Teste (Mamba-1D: Grad-CAM + IG + Oclusão)"
+    )
+    print(
+        " [3] 🔀 Explicar Exame do Conjunto de Teste (Híbrido ResNet-Mamba-MLP: Grad-CAM + IG + Oclusão)"
+    )
+    print(
+        " [4] ⚖️  Comparar os 4 Modelos no Mesmo Exame (MLP vs ResNet vs Mamba vs Híbrido)"
+    )
+    print(" [5] 🔬 Executar Benchmark Acadêmico Quantitativo (50 exames de teste)")
+    print(" [0] ↩️  Voltar ao Menu Principal")
+    print("-" * 65)
+
+    choice = input(" Digite o número da sua opção: ").strip()
+    if choice == "1":
+        run_xai_exam_cli(model_name="resnet", split="test", exam_idx=0, method="all")
+    elif choice == "2":
+        run_xai_exam_cli(model_name="mamba", split="test", exam_idx=0, method="all")
+    elif choice == "3":
+        run_xai_exam_cli(model_name="hybrid", split="test", exam_idx=0, method="all")
+    elif choice == "4":
+        run_xai_exam_cli(model_name="all", split="test", exam_idx=0, method="all")
+    elif choice == "5":
+        run_xai_benchmark_cli(
+            models=["mlp", "resnet", "mamba", "hybrid"], split="test", n_samples=50
+        )
+    elif choice == "0":
+        return
+    else:
+        print(f"\n⚠️ Opção inválida: '{choice}'.\n")
+
+
 def choose_and_run_models() -> None:
     """Menu interativo para escolha e execução de modelos de IA."""
     print("\n" + "=" * 65)
@@ -592,7 +988,10 @@ def choose_and_run_models() -> None:
     print(" [4] 🔍 ECGResNet1D — Otimização Bayesiana com Optuna")
     print(" [5] 🐍 ECGMamba1D — Treino Padrão (BiMamba-2 SSD Puro PyTorch)")
     print(" [6] 🔍 ECGMamba1D — Otimização Bayesiana com Optuna")
-    print(" [7] 🔀 Modelo Híbrido ResNet-Mamba (Em desenvolvimento)")
+    print(
+        " [7] 🔀 ECGHybridResNetMambaMLP — Treino Padrão (ResNet-1D -> BiMamba-2 -> MLP)"
+    )
+    print(" [8] 🔍 ECGHybridResNetMambaMLP — Otimização Bayesiana com Optuna")
     print(" [0] ↩️  Voltar ao Menu Principal")
     print("-" * 65)
 
@@ -610,9 +1009,9 @@ def choose_and_run_models() -> None:
     elif choice == "6":
         run_model_pipeline(model_name="mamba", tune=True, epochs=12, trials=6)
     elif choice == "7":
-        print(
-            "\n⚠️ Esta arquitetura será implementada nas próximas etapas do projeto.\n"
-        )
+        run_model_pipeline(model_name="hybrid", tune=False, epochs=15)
+    elif choice == "8":
+        run_model_pipeline(model_name="hybrid", tune=True, epochs=15, trials=8)
     elif choice == "0":
         return
     else:
@@ -642,6 +1041,7 @@ def interactive_menu() -> None:
         print(" [5] 📖 Ler Resumo do Guia do Iniciante")
         print(" [6] 🤖 Treinar e Avaliar Modelos de Deep Learning (MLP, Optuna)")
         print(" [7] 📋 Ver Métricas Detalhadas do Modelo Salvo (30 Classes)")
+        print(" [8] 🔎 Explicabilidade Clínica e Acadêmica (XAI)")
         print(" [0] 🚪 Sair")
         print("-" * 65)
 
@@ -665,11 +1065,13 @@ def interactive_menu() -> None:
             choose_and_run_models()
         elif choice == "7":
             show_model_metrics(model_name="mlp", split="test")
+        elif choice == "8":
+            choose_and_run_xai()
         elif choice in {"0", "q", "quit", "exit"}:
             print("\nAté logo! 👋\n")
             break
         else:
-            print(f"\n⚠️ Opção inválida: '{choice}'. Digite um número de 0 a 7.\n")
+            print(f"\n⚠️ Opção inválida: '{choice}'. Digite um número de 0 a 8.\n")
 
 
 def parse_arguments() -> argparse.Namespace:
@@ -701,13 +1103,13 @@ def parse_arguments() -> argparse.Namespace:
         "--train",
         type=str,
         default=None,
-        help="Treina o modelo especificado (ex: mlp, resnet, mamba) e exibe as métricas.",
+        help="Treina o modelo especificado (ex: mlp, resnet, mamba, hybrid) e exibe as métricas.",
     )
     parser.add_argument(
         "--tune",
         type=str,
         default=None,
-        help="Executa otimização bayesiana (Optuna) para o modelo (ex: mlp, resnet, mamba).",
+        help="Executa otimização bayesiana (Optuna) para o modelo (ex: mlp, resnet, mamba, hybrid).",
     )
     parser.add_argument(
         "--epochs",
@@ -725,7 +1127,7 @@ def parse_arguments() -> argparse.Namespace:
         "--batch-size",
         type=int,
         default=None,
-        help="Tamanho do batch (padrão: 256 para MLP, 128 para ResNet).",
+        help="Tamanho do batch (padrão: 256 para MLP, 128 para ResNet/Mamba/Hybrid).",
     )
     parser.add_argument(
         "--workers",
@@ -761,7 +1163,7 @@ def parse_arguments() -> argparse.Namespace:
         "--eval",
         type=str,
         default=None,
-        help="Exibe o relatório clínico completo (30 classes) do checkpoint salvo (ex: mlp).",
+        help="Exibe o relatório clínico completo (33 classes) do checkpoint salvo (ex: mlp, resnet, mamba, hybrid).",
     )
     parser.add_argument(
         "--split",
@@ -774,6 +1176,73 @@ def parse_arguments() -> argparse.Namespace:
         "--recompute",
         action="store_true",
         help="Força recálculo na GPU/CPU em --eval ignorando o cache JSON.",
+    )
+    parser.add_argument(
+        "--xai",
+        type=str,
+        default=None,
+        help="Executa explicabilidade (XAI) em um exame para o modelo (mlp, resnet, mamba, hybrid ou all).",
+    )
+    parser.add_argument(
+        "--xai-benchmark",
+        action="store_true",
+        help="Executa o benchmark acadêmico quantitativo de XAI comparando os modelos salvos.",
+    )
+    parser.add_argument(
+        "--xai-models",
+        nargs="+",
+        default=None,
+        help="Lista de modelos para --xai-benchmark (padrão: mlp resnet mamba hybrid).",
+    )
+    parser.add_argument(
+        "--xai-method",
+        type=str,
+        default="all",
+        choices=[
+            "all",
+            "gradcam",
+            "ig",
+            "integrated_gradients",
+            "occlusion",
+            "lead_occlusion",
+        ],
+        help="Método XAI para --xai (padrão: all).",
+    )
+    parser.add_argument(
+        "--exam-idx",
+        type=int,
+        default=0,
+        help="Índice do exame no HDF5 para --xai (padrão: 0).",
+    )
+    parser.add_argument(
+        "--ecg-uid",
+        type=str,
+        default=None,
+        help="Identificador `ecg_uid` específico do exame para --xai.",
+    )
+    parser.add_argument(
+        "--target-class",
+        type=str,
+        default=None,
+        help="Patologia alvo para --xai (ex: MI, AMI, AFIB, CLBBB). Se omitida, usa a predição principal.",
+    )
+    parser.add_argument(
+        "--n-samples",
+        type=int,
+        default=50,
+        help="Quantidade de pares (exame, classe) no --xai-benchmark (padrão: 50).",
+    )
+    parser.add_argument(
+        "--ig-steps",
+        type=int,
+        default=32,
+        help="Número de passos de integração para Integrated Gradients (padrão: 32).",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=str,
+        default=str(XAI_REPORTS_DIR),
+        help="Diretório de saída para figuras 300 DPI e relatórios XAI (padrão: reports/xai).",
     )
     return parser.parse_args()
 
@@ -790,6 +1259,25 @@ def main() -> None:
         run_unit_tests()
     elif args.guide:
         show_beginner_guide()
+    elif args.xai_benchmark:
+        run_xai_benchmark_cli(
+            models=args.xai_models,
+            split=args.split,
+            n_samples=args.n_samples,
+            ig_steps=args.ig_steps,
+            output_dir=args.output_dir,
+        )
+    elif args.xai:
+        run_xai_exam_cli(
+            model_name=args.xai,
+            split=args.split,
+            exam_idx=args.exam_idx,
+            ecg_uid=args.ecg_uid,
+            target_class=args.target_class,
+            method=args.xai_method,
+            ig_steps=args.ig_steps,
+            output_dir=args.output_dir,
+        )
     elif args.eval:
         show_model_metrics(
             model_name=args.eval,

@@ -9,12 +9,16 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
 
+from core.constants import NUM_CLASSES
 from models import (
     ECGMLP,
+    ECGHybridResNetMambaMLP,
     ECGMamba1D,
     ECGResNet1D,
     compute_multilabel_macro_auc,
     get_model,
+    load_model_from_checkpoint,
+    run_hybrid_tuning,
     run_mamba_tuning,
     run_mlp_tuning,
     run_resnet_tuning,
@@ -150,7 +154,7 @@ class TestECGMLP(unittest.TestCase):
     def test_run_mlp_tuning_smoke(self) -> None:
         """Executa um teste rápido (smoke test) de 2 trials da busca bayesiana Optuna."""
         inputs = torch.randn(8, 12, 1000)
-        targets = torch.randint(0, 2, (8, 30)).float()
+        targets = torch.randint(0, 2, (8, NUM_CLASSES)).float()
 
         dataset = TensorDataset(inputs, targets)
         loader = DataLoader(dataset, batch_size=4)
@@ -205,7 +209,7 @@ class TestECGMLP(unittest.TestCase):
         self.assertTrue(torch.equal(x_eval, x))
 
     def test_detailed_metrics_report_and_formatting(self) -> None:
-        """Valida cálculo de métricas detalhadas (PR-AUC, ECE, Brier, 30 classes) e formatação."""
+        """Valida cálculo de métricas detalhadas (PR-AUC, ECE, Brier, 33 classes) e formatação."""
         from models.evaluation import (
             compute_detailed_multilabel_metrics,
             format_detailed_metrics_report,
@@ -384,7 +388,7 @@ class TestECGResNet1D(unittest.TestCase):
     def test_run_resnet_tuning_smoke(self) -> None:
         """Smoke test rápido de 2 trials do Optuna para ECGResNet1D."""
         inputs = torch.randn(4, 12, 250)
-        targets = torch.randint(0, 2, (4, 30)).float()
+        targets = torch.randint(0, 2, (4, NUM_CLASSES)).float()
         loader = DataLoader(TensorDataset(inputs, targets), batch_size=2)
 
         study = run_resnet_tuning(
@@ -517,7 +521,7 @@ class TestECGMamba1D(unittest.TestCase):
     def test_run_mamba_tuning_smoke(self) -> None:
         """Smoke test rápido de 2 trials do Optuna para ECGMamba1D."""
         inputs = torch.randn(4, 12, 256)
-        targets = torch.randint(0, 2, (4, 30)).float()
+        targets = torch.randint(0, 2, (4, NUM_CLASSES)).float()
         loader = DataLoader(TensorDataset(inputs, targets), batch_size=2)
 
         study = run_mamba_tuning(
@@ -566,6 +570,217 @@ class TestECGMamba1D(unittest.TestCase):
         y_true = np.array([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32)
         y_nan = np.array([[float("nan"), 0.5], [0.2, 0.8]], dtype=np.float32)
         self.assertEqual(compute_multilabel_macro_auc(y_true, y_nan), 0.0)
+
+
+class TestECGHybridResNetMambaMLP(unittest.TestCase):
+    """Suíte de validação da arquitetura híbrida ECGHybridResNetMambaMLP."""
+
+    def setUp(self) -> None:
+        torch.manual_seed(42)
+
+    def test_hybrid_output_shape_and_variable_lengths(self) -> None:
+        """Verifica saída (Batch, 30) para batch_size 1/2 e comprimentos variáveis."""
+        model = ECGHybridResNetMambaMLP(
+            in_channels=12,
+            num_classes=30,
+            base_channels=16,
+            resnet_layers=(1, 1, 1),
+            kernel_size=5,
+            d_model=64,
+            n_mamba_layers=2,
+            d_state=8,
+            n_heads=4,
+            chunk_size=32,
+            mlp_hidden_dims=(64, 32),
+            use_resnet_skip=True,
+            dropout=0.2,
+        )
+        model.eval()
+        self.assertIsInstance(model.bridge, nn.Identity)
+
+        for batch_size in (1, 2):
+            for seq_len in (2500, 5000, 7500):
+                dummy_input = torch.randn(batch_size, 12, seq_len)
+                with torch.no_grad():
+                    output = model(dummy_input)
+                self.assertEqual(output.shape, (batch_size, 30))
+                self.assertTrue(torch.isfinite(output).all())
+
+    def test_hybrid_backward_pass_with_and_without_skip_and_bridge(self) -> None:
+        """Garante gradientes finitos e não nulos com/sem skip e com bridge Linear/Identity."""
+        configs = [
+            (True, 32, nn.Identity),
+            (False, 32, nn.Identity),
+            (True, 64, nn.Linear),
+            (False, 64, nn.Linear),
+        ]
+        for use_skip, d_model, expected_bridge in configs:
+            model = ECGHybridResNetMambaMLP(
+                in_channels=12,
+                num_classes=30,
+                base_channels=16,
+                resnet_layers=(1, 1),
+                kernel_size=5,
+                d_model=d_model,
+                n_mamba_layers=1,
+                d_state=8,
+                n_heads=4,
+                chunk_size=32,
+                mlp_hidden_dims=(64, 32),
+                use_resnet_skip=use_skip,
+                dropout=0.2,
+            )
+            self.assertIsInstance(model.bridge, expected_bridge)
+            model.train()
+
+            criterion = nn.BCEWithLogitsLoss()
+            optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+
+            dummy_input = torch.randn(2, 12, 512)
+            dummy_targets = torch.randint(0, 2, (2, 30)).float()
+
+            optimizer.zero_grad()
+            logits = model(dummy_input)
+            loss = criterion(logits, dummy_targets)
+            self.assertTrue(torch.isfinite(loss))
+            loss.backward()
+
+            for name, param in model.named_parameters():
+                if param.requires_grad:
+                    self.assertIsNotNone(param.grad, f"Gradiente nulo em '{name}'")
+                    assert param.grad is not None
+                    self.assertTrue(
+                        torch.isfinite(param.grad).all(),
+                        f"Gradiente não finito em '{name}'",
+                    )
+            optimizer.step()
+
+    def test_hybrid_factory_and_validation_errors(self) -> None:
+        """Valida factory `get_model('hybrid')`, aliases e exceções de entrada inválida."""
+        for alias in ("hybrid", "HYBRID1D", "resnet_mamba_mlp"):
+            model = get_model(
+                alias,
+                in_channels=12,
+                num_classes=30,
+                base_channels=16,
+                resnet_layers=(1, 1),
+                d_model=32,
+                n_mamba_layers=1,
+                n_heads=4,
+            )
+            self.assertIsInstance(model, ECGHybridResNetMambaMLP)
+
+        model = ECGHybridResNetMambaMLP(
+            base_channels=16,
+            resnet_layers=(1, 1),
+            d_model=32,
+            n_mamba_layers=1,
+            n_heads=4,
+        )
+        with self.assertRaises(ValueError):
+            model(torch.randn(2, 5000))
+        with self.assertRaises(ValueError):
+            model(torch.randn(2, 6, 5000))
+        with self.assertRaises(ValueError):
+            ECGHybridResNetMambaMLP(resnet_layers=())
+        with self.assertRaises(ValueError):
+            ECGHybridResNetMambaMLP(resnet_layers=(2, 0))
+        with self.assertRaises(ValueError):
+            ECGHybridResNetMambaMLP(n_mamba_layers=0)
+
+    def test_hybrid_checkpoint_roundtrip(self) -> None:
+        """Garante reconstrução fiel via `load_model_from_checkpoint`."""
+        cfg = {
+            "in_channels": 12,
+            "num_classes": 30,
+            "base_channels": 16,
+            "resnet_layers": (1, 2),
+            "kernel_size": 5,
+            "use_se": True,
+            "d_model": 48,
+            "n_mamba_layers": 2,
+            "d_state": 8,
+            "expand": 2,
+            "n_heads": 4,
+            "conv_kernel": 4,
+            "chunk_size": 32,
+            "mlp_hidden_dims": (64, 32),
+            "use_resnet_skip": True,
+            "dropout": 0.25,
+        }
+        model = ECGHybridResNetMambaMLP(**cfg)
+        model.eval()
+        x = torch.randn(2, 12, 512)
+        with torch.no_grad():
+            expected = model(x)
+
+        ckpt = {
+            "model_name": "ECGHybridResNetMambaMLP",
+            "config": cfg,
+            "state_dict": model.state_dict(),
+        }
+        reloaded = load_model_from_checkpoint(ckpt, device=torch.device("cpu"))
+        self.assertIsInstance(reloaded, ECGHybridResNetMambaMLP)
+        with torch.no_grad():
+            actual = reloaded(x)
+        self.assertTrue(torch.allclose(expected, actual, atol=1e-6))
+
+    def test_hybrid_stability_high_amplitude(self) -> None:
+        """Garante estabilidade numérica com sinais extremos (±10 mV)."""
+        model = ECGHybridResNetMambaMLP(
+            base_channels=16,
+            resnet_layers=(1, 1),
+            d_model=32,
+            n_mamba_layers=1,
+            d_state=8,
+            n_heads=4,
+            chunk_size=32,
+            mlp_hidden_dims=(64, 32),
+        )
+        model.train()
+        criterion = nn.BCEWithLogitsLoss()
+        optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+
+        extreme_input = torch.randn(2, 12, 512) * 10.0
+        targets = torch.randint(0, 2, (2, NUM_CLASSES)).float()
+
+        optimizer.zero_grad()
+        logits = model(extreme_input)
+        self.assertTrue(torch.isfinite(logits).all())
+        loss = criterion(logits, targets)
+        self.assertTrue(torch.isfinite(loss))
+        loss.backward()
+        grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+        self.assertTrue(torch.isfinite(grad_norm))
+        optimizer.step()
+
+    def test_run_hybrid_tuning_smoke(self) -> None:
+        """Smoke test rápido de 2 trials do Optuna para ECGHybridResNetMambaMLP."""
+        inputs = torch.randn(4, 12, 256)
+        targets = torch.randint(0, 2, (4, NUM_CLASSES)).float()
+        loader = DataLoader(TensorDataset(inputs, targets), batch_size=2)
+
+        study = run_hybrid_tuning(
+            train_loader=loader,
+            val_loader=loader,
+            n_trials=2,
+            epochs_per_trial=1,
+            device=torch.device("cpu"),
+            show_progress=False,
+        )
+        self.assertEqual(len(study.trials), 2)
+        for key in (
+            "base_channels",
+            "kernel_size",
+            "d_model",
+            "n_mamba_layers",
+            "d_state",
+            "mlp_hidden_dims",
+            "use_resnet_skip",
+            "dropout",
+            "lr",
+        ):
+            self.assertIn(key, study.best_params)
 
 
 if __name__ == "__main__":

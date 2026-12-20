@@ -11,7 +11,7 @@ Este documento detalha as diferenças estruturais, clínicas, elétricas e biom�
 | **Origem Geográfica** | Beth Israel Deaconess Medical Center (Boston, Massachusetts, EUA) | Physikalisch-Technische Bundesanstalt & centros clínicos associados (Alemanha) |
 | **Volume de Dados** | **Massivo**: ~800.000 exames de ~160.000 pacientes | **Controlado**: 21.837 exames de 18.885 pacientes |
 | **Contexto Clínico** | Pacientes de emergência, UTI cardiológica e internação de alta complexidade | Pacientes ambulatoriais, enfermaria geral e triagens preventivas |
-| **Padrão de Rotulagem** | **Texto Livre não-estruturado**: laudos em inglês ditados por cardiologistas com jargões e incertezas | **Códigos Formais Padronizados**: vocabulário estruturado europeu **SCP-ECG** (71 códigos) |
+| **Padrão de Rotulagem** | **Laudos automáticos textuais** (`machine_measurements.csv`): frases geradas pelo algoritmo do eletrocardiógrafo com marcadores de incerteza | **Códigos Formais Padronizados**: vocabulário estruturado europeu **SCP-ECG** (71 códigos com `likelihood`) |
 | **Rede Elétrica Local** | **60 Hz** (padrão dos Estados Unidos) | **50 Hz** (padrão da Europa) |
 | **Hardware / Fabricante** | GE Healthcare (sistemas Marquette MAC 5500 / MUSE) | Schiller AG (eletrocardiógrafos Schiller AT-104 PC) |
 | **Escala e Unidades** | Gravado em microvolts ($\mu\text{V}$) ou ganho LSB do conversor A/D da GE | Gravado em milivolts ($\text{mV}$) ou resolução LSB Schiller |
@@ -28,7 +28,7 @@ Este documento detalha as diferenças estruturais, clínicas, elétricas e biom�
 * **Tratamento Implementado ([`src/processing/ontology.py`](../../src/processing/ontology.py))**:
   1. **Motor Léxico com Detecção de Incerteza (MIMIC)**: Mapeamento determinístico via regex que reconhece termos qualificadores de dúvida (`possible`, `probable`, `suggests`, `cannot rule out`). Quando a incerteza é detectada, o rótulo é ativado como $1$, mas seu peso de confiança é reduzido para $0,5$ no tensor de perda.
   2. **Motor Ontológico SCP-ECG (PTB-XL)**: Dicionário relacional que mapeia as declarações SCP para a taxonomia padrão.
-  3. **Espaço Comum de 30 Classes Alvo**: Convergência para 5 Superclasses (`NORM`, `MI`, `STTC`, `CD`, `HYP`) e 25 Subclasses críticas, com propagação hierárquica automática (ex.: qualquer bloqueio ativa `CD`).
+  3. **Espaço Comum de 32 Classes Alvo (Ontologia v4 — PTB-XL+ / SNOMED-CT)**: Convergência 100% bi-hospitalar (`MASKED_CLASSES_BY_SOURCE = {}`) para 5 Superclasses diagnósticas (`NORM`, `MI`, `STTC`, `CD`, `HYP`) — alinhadas aos códigos `diagnostic=1` do PTB-XL — e 27 Subclasses (incluindo `PACE`, `LNGQT`, `SVT`, `HAVB`, `LAE`, e o eixo `form` `STD`/`LVOLT` sem propagação para superclasses), com códigos SNOMED-CT/SCP-ECG explícitos, propagação hierárquica monotônica e avaliação estratificada por certeza (`U-Ignore`, `weight == 1.0`).
 
 ---
 

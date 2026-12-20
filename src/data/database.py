@@ -399,9 +399,9 @@ def migrate_mimic(
             WHERE raw_text IS NOT NULL 
               AND TRIM(raw_text) != ''
               AND LOWER(raw_text) NOT LIKE 'age not entered%'
-              AND LOWER(raw_text) NOT LIKE 'lead(s) unsuitable%'
-              AND LOWER(raw_text) NOT LIKE 'recording unsuitable%'
-              AND LOWER(raw_text) NOT LIKE 'data quality%'
+              AND LOWER(raw_text) NOT LIKE '%unsuitable%'
+              AND LOWER(raw_text) NOT LIKE '%data quality%'
+              AND LOWER(raw_text) NOT LIKE '%analysis error%'
         )
         SELECT
             {current_max_id} + ROW_NUMBER() OVER () AS id,

@@ -15,6 +15,8 @@ import torch.nn.functional as F
 from torch import nn
 from torch.utils.checkpoint import checkpoint as grad_checkpoint
 
+from core.constants import NUM_CLASSES
+
 
 class RMSNorm(nn.Module):
     """Root Mean Square Layer Normalization (padrão em arquiteturas Mamba)."""
@@ -310,13 +312,13 @@ class ECGMamba1D(nn.Module):
     """Arquitetura State Space Model Bidirecional (BiMamba-1D) para ECG 12D Multilabel.
 
     Recebe tensores `(Batch, in_channels, sequence_length)` (padrão `(B, 12, 5000)`)
-    e retorna logits lineares `(Batch, num_classes)` (padrão `(B, 30)`).
+    e retorna logits lineares `(Batch, num_classes)` (padrão `(B, NUM_CLASSES)`).
     """
 
     def __init__(
         self,
         in_channels: int = 12,
-        num_classes: int = 30,
+        num_classes: int = NUM_CLASSES,
         d_model: int = 128,
         n_layers: int = 4,
         d_state: int = 16,

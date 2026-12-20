@@ -26,7 +26,7 @@ from torch import nn
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from core.constants import CHECKPOINTS_DIR, SUPERCLASSES, TARGET_CLASSES
+from core.constants import CHECKPOINTS_DIR, NUM_CLASSES, SUPERCLASSES, TARGET_CLASSES
 from data.dataset import CardioECGDataset
 from models.evaluation import (
     compute_detailed_multilabel_metrics,
@@ -35,10 +35,12 @@ from models.evaluation import (
     print_detailed_metrics_report,
     save_metrics_report,
 )
+from models.hybrid import ECGHybridResNetMambaMLP
 from models.mamba import ECGMamba1D
 from models.mlp import ECGMLP
 from models.resnet import ECGResNet1D
 from models.tuning import (
+    compute_masked_weighted_loss,
     compute_multilabel_macro_auc,
     compute_smoothed_pos_weights,
     resolve_amp_dtype,
@@ -61,17 +63,52 @@ def compute_multilabel_f1_scores(
     y_true: np.ndarray,
     y_probs: np.ndarray,
     threshold: float | np.ndarray = 0.5,
+    sample_weights: np.ndarray | None = None,
 ) -> dict[str, float]:
-    """Calcula Micro F1 e Macro F1 via scikit-learn para saídas multilabel."""
+    """Calcula Micro F1 e Macro F1 via scikit-learn ignorando entradas mascaradas."""
     y_true_int = (y_true >= 0.5).astype(np.int32)
     y_pred = (y_probs >= threshold).astype(np.int32)
+    if sample_weights is None:
+        return {
+            "micro_f1": float(
+                sk_metrics.f1_score(
+                    y_true_int, y_pred, average="micro", zero_division=0
+                )
+            ),
+            "macro_f1": float(
+                sk_metrics.f1_score(
+                    y_true_int, y_pred, average="macro", zero_division=0
+                )
+            ),
+        }
+
+    valid_mask = sample_weights > 0.0
+    per_class_f1 = [
+        float(
+            sk_metrics.f1_score(
+                y_true_int[valid_mask[:, c], c],
+                y_pred[valid_mask[:, c], c],
+                zero_division=0,
+            )
+        )
+        for c in range(y_true.shape[1])
+        if np.any(valid_mask[:, c])
+    ]
+    flat_valid = valid_mask.ravel()
+    micro_f1 = (
+        float(
+            sk_metrics.f1_score(
+                y_true_int.ravel()[flat_valid],
+                y_pred.ravel()[flat_valid],
+                zero_division=0,
+            )
+        )
+        if np.any(flat_valid)
+        else 0.0
+    )
     return {
-        "micro_f1": float(
-            sk_metrics.f1_score(y_true_int, y_pred, average="micro", zero_division=0)
-        ),
-        "macro_f1": float(
-            sk_metrics.f1_score(y_true_int, y_pred, average="macro", zero_division=0)
-        ),
+        "micro_f1": micro_f1,
+        "macro_f1": float(np.mean(per_class_f1)) if per_class_f1 else 0.0,
     }
 
 
@@ -79,18 +116,25 @@ def calibrate_optimal_thresholds(
     y_true: np.ndarray,
     y_probs: np.ndarray,
     candidate_thresholds: Sequence[float] | None = None,
+    sample_weights: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Encontra o melhor limiar de F1 por classe usando `precision_recall_curve` do scikit-learn."""
+    """Encontra o melhor limiar de F1 por classe ignorando entradas mascaradas."""
     n_classes = y_true.shape[1]
     y_true_int = (y_true >= 0.5).astype(np.int32)
     optimal_thresholds = np.full(n_classes, 0.5, dtype=np.float32)
 
     for c in range(n_classes):
-        target_c = y_true_int[:, c]
+        if sample_weights is not None:
+            valid = sample_weights[:, c] > 0.0
+            if not np.any(valid):
+                continue
+            target_c = y_true_int[valid, c]
+            probs_c = y_probs[valid, c]
+        else:
+            target_c = y_true_int[:, c]
+            probs_c = y_probs[:, c]
         if np.sum(target_c == 1) == 0:
             continue
-
-        probs_c = y_probs[:, c]
         if candidate_thresholds is not None:
             best_th = 0.5
             best_f1 = -1.0
@@ -241,15 +285,16 @@ def _train_and_evaluate_model(
 
     ckpt_config = {
         "in_channels": 12,
-        "num_classes": 30,
+        "num_classes": NUM_CLASSES,
         **model_config,
         "standardize_mode": standardize_mode,
         "use_augment": use_augment,
     }
 
     history: list[dict[str, float]] = []
-    best_val_y_true: np.ndarray = np.empty((0, 30), dtype=np.float32)
-    best_val_y_scores: np.ndarray = np.empty((0, 30), dtype=np.float32)
+    best_val_y_true: np.ndarray = np.empty((0, NUM_CLASSES), dtype=np.float32)
+    best_val_y_scores: np.ndarray = np.empty((0, NUM_CLASSES), dtype=np.float32)
+    best_val_y_weights: np.ndarray = np.empty((0, NUM_CLASSES), dtype=np.float32)
 
     best_val_auc = -1.0
     best_state_dict: dict[str, torch.Tensor] = {
@@ -287,7 +332,7 @@ def _train_and_evaluate_model(
             ):
                 logits = model(signals)
                 raw_loss = criterion(logits, labels)
-                loss = (raw_loss * weights).mean()
+                loss = compute_masked_weighted_loss(raw_loss, weights)
 
             if not torch.isfinite(loss):
                 skipped_nonfinite += 1
@@ -318,6 +363,7 @@ def _train_and_evaluate_model(
         val_count = 0
         val_targets: list[np.ndarray] = []
         val_probs: list[np.ndarray] = []
+        val_weights: list[np.ndarray] = []
 
         val_pbar = tqdm(
             val_loader,
@@ -337,7 +383,7 @@ def _train_and_evaluate_model(
                 ):
                     logits = model(signals)
                     raw_loss = criterion(logits, labels)
-                    loss = (raw_loss * weights).mean()
+                    loss = compute_masked_weighted_loss(raw_loss, weights)
                     probs = torch.sigmoid(logits)
 
                 batch_val_loss = float(loss.item())
@@ -347,12 +393,16 @@ def _train_and_evaluate_model(
 
                 val_targets.append(labels.cpu().numpy())
                 val_probs.append(probs.float().cpu().numpy())
+                val_weights.append(weights.cpu().numpy())
                 val_pbar.set_postfix(val_loss=f"{batch_val_loss:.4f}")
 
         avg_val_loss = val_loss / max(1, val_count)
         val_y_true = np.concatenate(val_targets, axis=0)
         val_y_scores = np.concatenate(val_probs, axis=0)
-        val_auc = compute_multilabel_macro_auc(val_y_true, val_y_scores)
+        val_y_weights = np.concatenate(val_weights, axis=0)
+        val_auc = compute_multilabel_macro_auc(
+            val_y_true, val_y_scores, sample_weights=val_y_weights
+        )
 
         improved_marker = ""
         if val_auc > best_val_auc:
@@ -363,6 +413,7 @@ def _train_and_evaluate_model(
             best_epoch = epoch
             best_val_y_true = val_y_true
             best_val_y_scores = val_y_scores
+            best_val_y_weights = val_y_weights
             improved_marker = " ★ melhor"
             if save_checkpoint and checkpoint_path is not None:
                 torch.save(
@@ -370,7 +421,9 @@ def _train_and_evaluate_model(
                         "model_name": model_name,
                         "state_dict": best_state_dict,
                         "config": ckpt_config,
-                        "optimal_thresholds": np.full(30, 0.5, dtype=np.float32),
+                        "optimal_thresholds": np.full(
+                            NUM_CLASSES, 0.5, dtype=np.float32
+                        ),
                         "best_epoch": best_epoch,
                         "val_macro_auc": best_val_auc,
                     },
@@ -407,6 +460,7 @@ def _train_and_evaluate_model(
     model.eval()
     test_targets: list[np.ndarray] = []
     test_probs: list[np.ndarray] = []
+    test_weights: list[np.ndarray] = []
 
     start_infer = time.time()
     test_pbar = tqdm(
@@ -417,7 +471,7 @@ def _train_and_evaluate_model(
         dynamic_ncols=True,
     )
     with torch.no_grad():
-        for signals, labels, _weights in test_pbar:
+        for signals, labels, weights in test_pbar:
             signals = signals.to(device, non_blocking=non_blocking)
             with torch.amp.autocast(
                 device_type="cuda", dtype=amp_dtype, enabled=amp_enabled
@@ -427,31 +481,46 @@ def _train_and_evaluate_model(
 
             test_targets.append(labels.cpu().numpy())
             test_probs.append(probs.float().cpu().numpy())
+            test_weights.append(weights.cpu().numpy())
 
     infer_time = time.time() - start_infer
     test_y_true = np.concatenate(test_targets, axis=0)
     test_y_scores = np.concatenate(test_probs, axis=0)
+    test_y_weights = np.concatenate(test_weights, axis=0)
 
     optimal_thresholds = (
-        calibrate_optimal_thresholds(best_val_y_true, best_val_y_scores)
+        calibrate_optimal_thresholds(
+            best_val_y_true,
+            best_val_y_scores,
+            sample_weights=best_val_y_weights,
+        )
         if best_val_y_true.size > 0
-        else np.full(30, 0.5, dtype=np.float32)
+        else np.full(NUM_CLASSES, 0.5, dtype=np.float32)
     )
-    test_macro_auc = compute_multilabel_macro_auc(test_y_true, test_y_scores)
-    f1_fixed = compute_multilabel_f1_scores(test_y_true, test_y_scores, threshold=0.5)
+    test_macro_auc = compute_multilabel_macro_auc(
+        test_y_true, test_y_scores, sample_weights=test_y_weights
+    )
+    f1_fixed = compute_multilabel_f1_scores(
+        test_y_true, test_y_scores, threshold=0.5, sample_weights=test_y_weights
+    )
     f1_calibrated = compute_multilabel_f1_scores(
-        test_y_true, test_y_scores, threshold=optimal_thresholds
+        test_y_true,
+        test_y_scores,
+        threshold=optimal_thresholds,
+        sample_weights=test_y_weights,
     )
     detailed_metrics = compute_detailed_multilabel_metrics(
         y_true=test_y_true,
         y_prob=test_y_scores,
         thresholds=optimal_thresholds,
+        sample_weights=test_y_weights,
     )
     bias_audit = compute_split_bias_audit(
         y_true=test_y_true,
         y_prob=test_y_scores,
         thresholds=optimal_thresholds,
         split="test",
+        sample_weights=test_y_weights,
     )
 
     n_parameters = sum(p.numel() for p in model.parameters() if p.requires_grad)
@@ -561,7 +630,7 @@ def train_and_evaluate_mlp(
     """Treina o ECGMLP nas partições HDF5 e retorna relatório completo de métricas."""
     model = ECGMLP(
         in_channels=12,
-        num_classes=30,
+        num_classes=NUM_CLASSES,
         pool_size=pool_size,
         hidden_dims=hidden_dims,
         dropout=dropout,
@@ -608,7 +677,7 @@ def train_and_evaluate_resnet(
     """Treina o ECGResNet1D nas partições HDF5 e retorna relatório completo de métricas."""
     model = ECGResNet1D(
         in_channels=12,
-        num_classes=30,
+        num_classes=NUM_CLASSES,
         base_channels=base_channels,
         layers=layers,
         kernel_size=kernel_size,
@@ -664,7 +733,7 @@ def train_and_evaluate_mamba(
     """Treina o ECGMamba1D nas partições HDF5 e retorna relatório completo de métricas."""
     model = ECGMamba1D(
         in_channels=12,
-        num_classes=30,
+        num_classes=NUM_CLASSES,
         d_model=d_model,
         n_layers=n_layers,
         d_state=d_state,
@@ -691,6 +760,84 @@ def train_and_evaluate_mamba(
             "patch_stride": patch_stride,
             "dropout": dropout,
             "chunk_size": chunk_size,
+        },
+        epochs=epochs,
+        batch_size=batch_size,
+        learning_rate=learning_rate,
+        save_checkpoint=save_checkpoint,
+        checkpoint_dir=checkpoint_dir,
+        device=device,
+        num_workers=num_workers,
+        use_amp=use_amp,
+        standardize_mode=standardize_mode,
+        use_augment=use_augment,
+    )
+
+
+def train_and_evaluate_hybrid(
+    epochs: int = 15,
+    batch_size: int = 128,
+    learning_rate: float = 1e-3,
+    base_channels: int = 64,
+    resnet_layers: Sequence[int] = (2, 2, 2),
+    kernel_size: int = 7,
+    use_se: bool = True,
+    d_model: int = 256,
+    n_mamba_layers: int = 3,
+    d_state: int = 16,
+    expand: int = 2,
+    n_heads: int = 8,
+    conv_kernel: int = 4,
+    chunk_size: int = 64,
+    mlp_hidden_dims: Sequence[int] = (512, 256),
+    use_resnet_skip: bool = True,
+    dropout: float = 0.25,
+    save_checkpoint: bool = True,
+    checkpoint_dir: Path | str | None = None,
+    device: torch.device | None = None,
+    num_workers: int | None = None,
+    use_amp: bool = True,
+    standardize_mode: str = "none",
+    use_augment: bool = True,
+) -> dict[str, Any]:
+    """Treina o ECGHybridResNetMambaMLP nas partições HDF5 e retorna relatório completo."""
+    model = ECGHybridResNetMambaMLP(
+        in_channels=12,
+        num_classes=NUM_CLASSES,
+        base_channels=base_channels,
+        resnet_layers=resnet_layers,
+        kernel_size=kernel_size,
+        use_se=use_se,
+        d_model=d_model,
+        n_mamba_layers=n_mamba_layers,
+        d_state=d_state,
+        expand=expand,
+        n_heads=n_heads,
+        conv_kernel=conv_kernel,
+        chunk_size=chunk_size,
+        mlp_hidden_dims=mlp_hidden_dims,
+        use_resnet_skip=use_resnet_skip,
+        dropout=dropout,
+    )
+    return _train_and_evaluate_model(
+        model=model,
+        model_name="ECGHybridResNetMambaMLP",
+        checkpoint_filename="ecghybrid_best.pt",
+        model_config={
+            "base_channels": base_channels,
+            "resnet_layers": tuple(int(v) for v in resnet_layers),
+            "kernel_size": kernel_size,
+            "use_se": use_se,
+            "d_model": d_model,
+            "n_mamba_layers": n_mamba_layers,
+            "d_state": d_state,
+            "expand": expand,
+            "n_heads": n_heads,
+            "conv_kernel": conv_kernel,
+            "chunk_size": chunk_size,
+            "mlp_hidden_dims": tuple(int(d) for d in mlp_hidden_dims),
+            "use_resnet_skip": use_resnet_skip,
+            "dropout": dropout,
         },
         epochs=epochs,
         batch_size=batch_size,
