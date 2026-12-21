@@ -32,12 +32,12 @@ O CardioPredict AI Server é uma plataforma de inteligência artificial multilab
   * **Prontidão Regulatória (FDA / ANVISA / CE)**: Órgãos reguladores exigem validação multicêntrica externa para autorização de software como dispositivo médico (SaMD).
 
 ### 2.3. Transparência e Explicabilidade Clínica (XAI)
-* **Decisão de Negócio**: Incorporação obrigatória de mecanismos de interpretabilidade (mapas de atenção e identificação de derivações críticas).
-* **Justificativa de Negócio**: Médicos não confiam em algoritmos de "caixa-preta". O produto deve sinalizar visualmente qual batimento e qual derivação motivaram o alerta para assegurar adoção clínica e conformidade ética.
+* **Decisão de Negócio**: Incorporação obrigatória de mecanismos de interpretabilidade (Grad-CAM 1D, Integrated Gradients e Oclusão de Derivações com validação de fidelidade temporal e coerência anatômica).
+* **Justificativa de Negócio**: Médicos não confiam em algoritmos de "caixa-preta". O produto sinaliza visualmente qual batimento e qual derivação motivaram o alerta para assegurar adoção clínica e conformidade ética.
 
-### 2.4. Armazenamento Eficiente e Escalabilidade (Migração para DuckDB)
-* **Decisão de Negócio**: Metadados clínicos, históricos de pacientes e laudos estruturados são unificados em banco relacional colunar embutido (DuckDB), enquanto sinais físicos permanecem em arquivos padronizados.
-* **Justificativa de Negócio**: Elimina custos recorrentes de infraestrutura com bancos de dados dedicados no estágio de desenvolvimento, garantindo resposta analítica instantânea para auditorias e telelaudos em alta escala.
+### 2.4. Armazenamento Eficiente e Escalabilidade (DuckDB + HDF5)
+* **Decisão de Negócio**: Metadados clínicos, históricos de pacientes e laudos estruturados da Ontologia v4 (32 classes) são unificados em banco relacional colunar embutido (DuckDB), enquanto os sinais físicos pré-processados são persistidos em contêineres HDF5 particionados (`train.h5`, `val.h5`, `test.h5`).
+* **Justificativa de Negócio**: Elimina custos recorrentes de infraestrutura com bancos de dados dedicados no estágio de desenvolvimento, garantindo resposta analítica instantânea para auditorias e I/O randômico de alta velocidade para treinamento de redes neurais.
 
 ---
 
@@ -79,8 +79,8 @@ O CardioPredict AI Server é uma plataforma de inteligência artificial multilab
                  │
                  ▼
 ┌─────────────────────────────────┐
-│ FASE 2: MOTOR DE DEEP LEARNING  │  Treinamento e benchmark comparativo entre ResNet-1D,
-│ (Em Andamento)                  │  Transformer-1D, Mamba-1D e Arquitetura Híbrida Integrada.
+│ FASE 2: MOTOR DE DEEP LEARNING  │  Treinamento, XAI e benchmark comparativo entre MLP,
+│ & XAI (Em Andamento)            │  ResNet-1D, Mamba-1D e Arquitetura Híbrida (ResNet+Mamba+MLP).
 └────────────────┬────────────────┘
                  │
                  ▼

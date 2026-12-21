@@ -1,7 +1,8 @@
 """Módulo da Arquitetura ECGHybridResNetMambaMLP — ResNet-1D -> BiMamba-2 -> MLP.
 
 Combina três paradigmas complementares para diagnóstico multilabel de ECG 12D
-(5.000 amostras a 500 Hz -> 30 patologias simultâneas), treinado end-to-end:
+(5.000 amostras a 500 Hz -> 32 classes da Ontologia v4; 4.208.880 parâmetros
+treináveis na configuração padrão), treinado end-to-end:
 
 1. **Front-end `ResNet-1D` com `SEBlock1D`** (reutiliza `ResidualBlock1D`):
    Extrai morfologia local e mesoescala (ondas P, Q, R, S, T e segmento ST).
@@ -21,11 +22,33 @@ Combina três paradigmas complementares para diagnóstico multilabel de ECG 12D
 3. **Cabeça `MLP` com Dual Global Pooling e skip opcional da ResNet**:
    Concatena estatísticas globais `Avg + Max` do BiMamba (ritmo contínuo + eventos
    pontuais) com o atalho `use_resnet_skip=True` de `Avg + Max` da ResNet (evitando
-   que o SSM dilua voltagens absolutas de `LVH`, supra/infra de `ST` e ondas Q).
+   que o SSM dilua voltagens absolutas de `LVH`/`LVOLT`, infra de `ST` e ondas Q).
    Cada ramo é normalizado independentemente por `LayerNorm` antes da concatenação,
    seguido por um funil denso `mlp_hidden_dims=(512, 256)` (`Linear -> BatchNorm1d
    -> GELU -> Dropout`, `dropout=0.25` escalonado internamente) e projeção linear
-   final de 30 logits puros para consumo por `BCEWithLogitsLoss`.
+   final de 32 logits puros para consumo por `BCEWithLogitsLoss`.
+
+Base científica (Arquitetura e Parâmetros):
+  • Paradigma Híbrido Local-Global em ECG 12D (CNN + Modelador Sequencial + Fusão Densa):
+    - Natarajan et al. (2020) — "A Wide and Deep Transformer Neural Network for 12-Lead ECG Classification" (Computing in Cardiology / PhysioNet 2020, vol. 47)
+    - Mehari & Strodthoff (2023) — "Towards quantitative precision for ECG analysis: Leveraging state space models, self-supervision and patient metadata" (IEEE JBHI, 27(11), 5326–5334)
+    - Qiang et al. (2024) — "ECGMamba: Towards Efficient ECG Classification with BiSSM" (IEEE BIBM 2024, arXiv:2406.10098)
+  • Front-end `ResNet-SE` (`resnet_layers=(2, 2, 2)`, `base_channels=64`, `kernel_size=7`, `use_se=True`):
+    - He et al. (2016) — "Deep Residual Learning for Image Recognition" (CVPR 2016, 770–778)
+    - Hu, Shen & Sun (2018) — "Squeeze-and-Excitation Networks" (CVPR 2018, 7132–7141)
+    - Ribeiro et al. (2020) — "Automatic diagnosis of the 12-lead ECG using a deep neural network" (Nature Communications, 11, 1760)
+    - Zhu, Zhao & Feng (2020) — "Classification of Cardiac Abnormalities From ECG Signals Using SE-ResNet" (Computing in Cardiology, vol. 47)
+  • Back-end `BiMamba-2 (SSD)` (`d_model=256`, `n_mamba_layers=3`, `d_state=16`, `n_heads=8`, `chunk_size=64`):
+    - Gu & Dao (2024) — "Mamba: Linear-Time Sequence Modeling with Selective State Spaces" (COLM 2024, arXiv:2312.00752)
+    - Dao & Gu (2024) — "Transformers are SSMs: Generalized Models and Efficient Algorithms Through Structured State Space Duality" (ICML 2024)
+    - Zhu et al. (2024) — "Vision Mamba: Efficient Visual Representation Learning with Bidirectional State Space Model" (ICML 2024)
+    - Zhang & Sennrich (2019) — "Root Mean Square Layer Normalization" (NeurIPS 2019, 32)
+  • Fusão Multi-Escala (`use_resnet_skip=True`, `LayerNorm` por ramo) e Cabeça `MLP` (`(512, 256)`, `BatchNorm1d`, `GELU`, `Dropout`):
+    - Ba, Kiros & Hinton (2016) — "Layer Normalization" (arXiv:1607.06450)
+    - Tishby & Zaslavsky (2015) — "Deep Learning and the Information Bottleneck Principle" (IEEE ITW, 1–5)
+    - Ioffe & Szegedy (2015) — "Batch Normalization" (ICML 2015, 448–456)
+    - Hendrycks & Gimpel (2016) — "Gaussian Error Linear Units (GELUs)" (arXiv:1606.08415)
+    - Srivastava et al. (2014) — "Dropout" (JMLR, 15(56), 1929–1958)
 """
 
 from __future__ import annotations

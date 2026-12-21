@@ -1,6 +1,6 @@
 # Decisões de Limitadores Fisiológicos e Códigos de Hardware (Medições de ECG)
 
-Este documento explica de forma didática as decisões tomadas na limpeza das medições numéricas automáticas do ECG (armazenadas em `ecg_measurements` e no módulo [`src/processing/measurements.py`](./src/processing/measurements.py)).
+Este documento explica de forma didática as decisões tomadas na limpeza das medições numéricas automáticas do ECG (armazenadas em `ecg_measurements` e no módulo [`src/processing/measurements.py`](../../src/processing/measurements.py)).
 
 ---
 

@@ -1,13 +1,13 @@
 # Decisões de Métricas Clínicas: Por que Acurácia é uma Armadilha na Medicina
 
-Este documento explica de forma clara por que o CardioPredict rejeita a métrica padrão de "Acurácia Global" e prioriza a **Sensibilidade (Recall) $\ge 95\%$**, **Macro AUROC** e **Macro AUPRC** (conforme estabelecido na Seção 4 do [PRD](./PRD.md)).
+Este documento explica de forma clara por que o CardioPredict rejeita a métrica padrão de "Acurácia Global" e prioriza a **Sensibilidade (Recall) $\ge 95\%$**, **Macro AUROC** e **Macro AUPRC** (conforme estabelecido na Seção 4 do [PRD](../../PRD.md)).
 
 ---
 
 ## 1. O "Paradoxo da Acurácia" no Eletrocardiograma
 
 Imagine um pronto-socorro onde chegam 1.000 pacientes com queixa de mal-estar.
-- Estatisticamente, apenas 20 desses pacientes (2%) estão sofrendo um Infarto Agudo com Supra de ST (`STEMI`).
+- Estatisticamente, apenas 20 desses pacientes (2%) estão sofrendo um Infarto Agudo do Miocárdio (`MI` / `AMI`).
 - Os outros 980 pacientes (98%) têm outras condições (refluxo, ansiedade, dores musculares ou exames normais).
 
 ### 1.1. O Modelo "Inútil", mas com 98% de Acurácia
@@ -23,7 +23,7 @@ Em uma apresentação corporativa leiga, "98% de acurácia" soa excelente. Na me
 Na inteligência artificial clínica, os dois tipos de erro têm pesos morais, éticos e jurídicos completamente desiguais:
 
 ### 2.1. O Falso Negativo (Custo Catastrófico / Risco de Morte)
-- **O que é:** O paciente está sofrendo um Infarto Agudo (`STEMI`), mas a IA diz que o exame está "Normal" (`0`).
+- **O que é:** O paciente está sofrendo um Infarto Agudo do Miocárdio (`MI` / `AMI`), mas a IA diz que o exame está "Normal" (`0`).
 - **Consequência:** O paciente é liberado da triagem do pronto-socorro para a sala de espera ou mandado para casa, evoluindo para parada cardiorrespiratória (PCR), choque cardiogênico ou óbito por omissão médica (*malpractice*).
 
 ### 2.2. O Falso Positivo (Custo Operacional Aceitável)

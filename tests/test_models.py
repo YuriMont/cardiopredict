@@ -783,5 +783,248 @@ class TestECGHybridResNetMambaMLP(unittest.TestCase):
             self.assertIn(key, study.best_params)
 
 
+class TestTuningOptimizations(unittest.TestCase):
+    """Testes das otimizações do módulo src/models/tuning.py."""
+
+    def test_macro_auc_min_weight_u_ignore(self) -> None:
+        """Garante que min_weight=1.0 ignora entradas incertas (0.5) e mascaradas (0.0)."""
+        y_true = np.array([[1.0], [0.0], [1.0], [0.0]], dtype=np.float32)
+        # Amostras certas (idx 0, 1) são perfeitas; incertas (idx 2, 3) estão invertidas
+        y_scores = np.array([[0.9], [0.1], [0.05], [0.95]], dtype=np.float32)
+        weights = np.array([[1.0], [1.0], [0.5], [0.5]], dtype=np.float32)
+
+        auc_all = compute_multilabel_macro_auc(
+            y_true, y_scores, sample_weights=weights, min_weight=0.0
+        )
+        auc_certain = compute_multilabel_macro_auc(
+            y_true, y_scores, sample_weights=weights, min_weight=1.0
+        )
+        self.assertLess(auc_all, 0.75)
+        self.assertAlmostEqual(auc_certain, 1.0, places=5)
+
+    def test_baseline_enqueue_and_sqlite_resume(self) -> None:
+        """Verifica enfileiramento do baseline no Trial 0, TPE calibrado e retomada SQLite."""
+        import tempfile
+        from pathlib import Path
+
+        from models.tuning import DEFAULT_TRIAL_PARAMS, _resolve_startup_trials
+
+        self.assertEqual(_resolve_startup_trials(8), 3)
+        self.assertEqual(_resolve_startup_trials(10), 3)
+        self.assertEqual(_resolve_startup_trials(15), 5)
+
+        inputs = torch.randn(6, 12, 250)
+        targets = torch.randint(0, 2, (6, NUM_CLASSES)).float()
+        loader = DataLoader(TensorDataset(inputs, targets), batch_size=3)
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            storage_url = f"sqlite:///{Path(tmp_dir) / 'optuna_test.db'}"
+            study_1 = run_mlp_tuning(
+                train_loader=loader,
+                val_loader=loader,
+                n_trials=1,
+                epochs_per_trial=2,
+                device=torch.device("cpu"),
+                show_progress=False,
+                storage=storage_url,
+                load_if_exists=True,
+                enqueue_default=True,
+            )
+            self.assertEqual(len(study_1.trials), 1)
+            self.assertEqual(study_1.trials[0].params, DEFAULT_TRIAL_PARAMS["mlp"])
+
+            study_2 = run_mlp_tuning(
+                train_loader=loader,
+                val_loader=loader,
+                n_trials=1,
+                epochs_per_trial=2,
+                device=torch.device("cpu"),
+                show_progress=False,
+                storage=storage_url,
+                load_if_exists=True,
+                enqueue_default=True,
+            )
+            self.assertEqual(len(study_2.trials), 2)
+
+    def test_oom_error_is_pruned_gracefully(self) -> None:
+        """Garante que torch.cuda.OutOfMemoryError poda o trial em vez de abortar o estudo."""
+        import optuna
+
+        from models.tuning import _run_trial_loop
+
+        class _OOMModel(torch.nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.weight = torch.nn.Parameter(torch.ones(1))
+
+            def forward(self, x: torch.Tensor) -> torch.Tensor:
+                raise torch.cuda.OutOfMemoryError("Simulated CUDA OOM")
+
+        inputs = torch.randn(4, 12, 100)
+        targets = torch.randint(0, 2, (4, NUM_CLASSES)).float()
+        loader = DataLoader(TensorDataset(inputs, targets), batch_size=2)
+
+        study = optuna.create_study(direction="maximize")
+        study.optimize(
+            lambda trial: _run_trial_loop(
+                trial=trial,
+                model_builder=_OOMModel,
+                learning_rate=1e-3,
+                params_summary="oom_test",
+                train_loader=loader,
+                val_loader=loader,
+                device=torch.device("cpu"),
+                epochs=1,
+                show_progress=False,
+            ),
+            n_trials=1,
+        )
+        self.assertEqual(len(study.trials), 1)
+        self.assertEqual(study.trials[0].state, optuna.trial.TrialState.PRUNED)
+
+
+class TestEvaluationAndTrainOptimizations(unittest.TestCase):
+    """Testes das correções e otimizações em models/evaluation/ e models/train/."""
+
+    def test_weighted_ece_follows_bin_support(self) -> None:
+        """Garante que o ECE pondera cada bin por n_b / N (Guo et al., 2017)."""
+        from models.evaluation import compute_weighted_ece
+
+        # 98 amostras perfeitamente calibradas no bin 0 (y=0, p=0.0) + 2 amostras no último bin (y=0, p=1.0)
+        # ECE ponderado real = (98/100)*0.0 + (2/100)*1.0 = 0.02 (não 0.50 de média simples!)
+        y_true = np.zeros(100, dtype=np.int32)
+        y_prob = np.array([0.0] * 98 + [1.0] * 2, dtype=np.float32)
+
+        ece = compute_weighted_ece(y_true, y_prob, n_bins=15)
+        self.assertAlmostEqual(ece, 0.02, places=6)
+
+    def test_vectorized_metrics_match_sklearn_with_masks(self) -> None:
+        """Confirma paridade numérica exata das métricas vetorizadas com o scikit-learn."""
+        from typing import Any
+
+        from sklearn import metrics as _sk_metrics
+
+        from models.evaluation import compute_detailed_multilabel_metrics
+        from models.train import compute_multilabel_f1_scores
+
+        sk_metrics: Any = _sk_metrics
+
+        rng = np.random.default_rng(123)
+        y_true = rng.integers(0, 2, size=(60, 5)).astype(np.float32)
+        y_prob = rng.uniform(0.0, 1.0, size=(60, 5)).astype(np.float32)
+        weights = rng.choice(
+            [0.0, 0.5, 1.0], size=(60, 5), p=[0.15, 0.25, 0.60]
+        ).astype(np.float32)
+        thresholds = np.array([0.3, 0.5, 0.6, 0.4, 0.7], dtype=np.float32)
+
+        detailed = compute_detailed_multilabel_metrics(
+            y_true=y_true,
+            y_prob=y_prob,
+            thresholds=thresholds,
+            class_names=("NORM", "MI", "STTC", "CD", "HYP"),
+            sample_weights=weights,
+        )
+        f1_dict = compute_multilabel_f1_scores(
+            y_true, y_prob, threshold=thresholds, sample_weights=weights
+        )
+
+        valid_mask = weights > 0.0
+        y_true_int = (y_true >= 0.5).astype(np.int32)
+        y_pred = (y_prob >= thresholds[None, :]).astype(np.int32)
+
+        for i, row in enumerate(detailed["per_class"]):
+            cv = valid_mask[:, i]
+            yt_i, ypr_i = y_true_int[cv, i], y_pred[cv, i]
+            self.assertAlmostEqual(
+                row["f1"],
+                float(sk_metrics.f1_score(yt_i, ypr_i, zero_division=0)),
+                places=6,
+            )
+            self.assertAlmostEqual(
+                row["recall"],
+                float(sk_metrics.recall_score(yt_i, ypr_i, zero_division=0)),
+                places=6,
+            )
+            self.assertAlmostEqual(
+                row["precision"],
+                float(sk_metrics.precision_score(yt_i, ypr_i, zero_division=0)),
+                places=6,
+            )
+            self.assertAlmostEqual(
+                row["specificity"],
+                float(sk_metrics.recall_score(1 - yt_i, 1 - ypr_i, zero_division=0)),
+                places=6,
+            )
+
+        self.assertAlmostEqual(
+            f1_dict["macro_f1"], detailed["global"]["macro_f1"], places=6
+        )
+        self.assertAlmostEqual(
+            f1_dict["micro_f1"], detailed["global"]["micro_f1"], places=6
+        )
+
+    def test_calibrate_thresholds_min_weight_u_ignore(self) -> None:
+        """Verifica que calibrate_optimal_thresholds(min_weight=1.0) ignora rótulos incertos."""
+        from models.train import calibrate_optimal_thresholds
+
+        y_true = np.array([[0], [0], [1], [1], [1], [1]], dtype=np.float32)
+        # Certos (w=1.0): negativos em 0.1/0.2, positivos em 0.8/0.9 -> limiar ótimo ~0.8
+        # Incertos (w=0.5): positivos com prob baixa 0.25/0.30 (puxariam limiar para baixo se incluídos)
+        y_prob = np.array(
+            [[0.1], [0.2], [0.8], [0.9], [0.25], [0.30]], dtype=np.float32
+        )
+        weights = np.array([[1.0], [1.0], [1.0], [1.0], [0.5], [0.5]], dtype=np.float32)
+
+        th_certain = calibrate_optimal_thresholds(
+            y_true, y_prob, sample_weights=weights, min_weight=1.0
+        )
+        self.assertGreaterEqual(float(th_certain[0]), 0.75)
+
+    def test_atomic_save_checkpoint_and_metrics_json(self) -> None:
+        """Verifica escrita atômica de checkpoint .pt e relatório .json sem resíduos .tmp."""
+        import tempfile
+        from pathlib import Path
+
+        from models.evaluation import load_metrics_report, save_metrics_report
+        from models.train import _atomic_torch_save
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            base = Path(tmp_dir)
+            ckpt_path = base / "model_best.pt"
+            json_path = base / "model_best_metrics.json"
+
+            _atomic_torch_save({"val": 42}, ckpt_path)
+            save_metrics_report({"macro_roc_auc": 0.95}, json_path)
+
+            self.assertTrue(ckpt_path.exists())
+            self.assertTrue(json_path.exists())
+            self.assertFalse(ckpt_path.with_suffix(".pt.tmp").exists())
+            self.assertFalse(json_path.with_suffix(".json.tmp").exists())
+            self.assertEqual(load_metrics_report(json_path)["macro_roc_auc"], 0.95)
+
+    def test_optimizer_param_groups_exclude_norm_bias_and_ssm_1d(self) -> None:
+        """Verifica que AdamW não aplica weight_decay em bias, Norm e a_log/d_skip do SSM."""
+        from models.train import _build_optimizer_param_groups
+
+        model = ECGMamba1D(
+            in_channels=12, num_classes=NUM_CLASSES, d_model=32, n_layers=1
+        )
+        groups = _build_optimizer_param_groups(model, weight_decay=1e-4)
+        self.assertEqual(len(groups), 2)
+
+        decay_ids = {id(p) for p in groups[0]["params"]}
+        no_decay_ids = {id(p) for p in groups[1]["params"]}
+        self.assertEqual(groups[0]["weight_decay"], 1e-4)
+        self.assertEqual(groups[1]["weight_decay"], 0.0)
+        self.assertTrue(decay_ids.isdisjoint(no_decay_ids))
+
+        all_trainable = [p for p in model.parameters() if p.requires_grad]
+        self.assertEqual(len(decay_ids) + len(no_decay_ids), len(all_trainable))
+
+        for name, param in model.named_parameters():
+            if any(k in name.lower() for k in ("bias", "norm", "a_log", "d_skip")):
+                self.assertIn(id(param), no_decay_ids)
+
+
 if __name__ == "__main__":
     unittest.main()

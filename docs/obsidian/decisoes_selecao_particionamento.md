@@ -1,6 +1,6 @@
 # Decisões de Seleção e Particionamento de Dados (Prevenção de Vazamento Clínico)
 
-Este documento explica de forma clara as decisões de negócio e de engenharia adotadas na seleção, particionamento e auditoria dos exames de ECG (módulos [`src/data/database.py`](./src/data/database.py) e [`src/data/split.py`](./src/data/split.py)).
+Este documento explica de forma clara as decisões de negócio e de engenharia adotadas na seleção, particionamento e auditoria dos exames de ECG (módulos [`src/data/database.py`](../../src/data/database.py) e [`src/data/split.py`](../../src/data/split.py)).
 
 ---
 
@@ -84,10 +84,10 @@ Se o pipeline de migração ingerisse tanto a coluna `filename_lr` quanto a `fil
 2. **Confusão de Identidade de Exame**: O mesmo laudo médico seria atribuído a dois traçados do mesmo momento fisiológico, distorcendo métricas de sensibilidade e especificidade.
 
 ### 5.3. A Decisão Arquitetural do CardioPredict
-- No módulo de migração relacional ([`src/data/database.py`](./src/data/database.py)), vinculamos exclusivamente a coluna de alta resolução:
+- No módulo de migração relacional ([`src/data/database.py`](../../src/data/database.py)), vinculamos exclusivamente a coluna de alta resolução:
   ```sql
   'data/ptb-xl/' || filename_hr AS waveform_relative_path
   ```
 - **Fidelidade Clínica:** A 500 Hz preservam-se os harmônicos rápidos do complexo QRS (entalhes de bloqueio de ramo e microvoltagens) que a amostragem a 100 Hz inevitavelmente achata.
 - **Isomorfismo com o MIMIC-IV-ECG:** Como o MIMIC-IV-ECG opera nativamente a 500 Hz, o uso de `records500/` padroniza ambas as bases de dados na mesma taxa física nativa.
-- **Papel da Reamostragem Dinâmica:** A função `resample_ecg_signal` implementada em [`src/processing/signal.py`](./src/processing/signal.py) permanece como uma blindagem: se no futuro um usuário dispuser apenas da versão leve `records100/` (ou de dados de monitores a 250 Hz), o sistema reamostrará via Fourier de forma contínua para 500 Hz, eliminando qualquer risco de assistolia artificial por *zero-padding*.
+- **Papel da Reamostragem Dinâmica:** A função `resample_ecg_signal` implementada em [`src/processing/signal.py`](../../src/processing/signal.py) permanece como uma blindagem: se no futuro um usuário dispuser apenas da versão leve `records100/` (ou de dados de monitores a 250 Hz), o sistema reamostrará via Fourier de forma contínua para 500 Hz, eliminando qualquer risco de assistolia artificial por *zero-padding*.

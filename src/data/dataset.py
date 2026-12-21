@@ -36,8 +36,8 @@ class CardioECGDataset(Dataset[tuple[torch.Tensor, torch.Tensor, torch.Tensor]])
     Retorna por amostra:
         (signal_tensor, label_tensor, weight_tensor)
         - signal_tensor: torch.Tensor de float32 em shape (12, 5000) [Canais, Amostras]
-        - label_tensor: torch.Tensor de float32 em shape (30,)
-        - weight_tensor: torch.Tensor de float32 em shape (30,)
+        - label_tensor: torch.Tensor de float32 em shape (32,)
+        - weight_tensor: torch.Tensor de float32 em shape (32,)
     """
 
     def __init__(

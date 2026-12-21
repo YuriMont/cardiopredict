@@ -1,6 +1,6 @@
 # Decisões de Processamento de Sinal e Filtragem Digital de ECG
 
-Este documento explica as decisões tomadas na engenharia de sinal e filtragem digital das 12 derivações do ECG (módulos [`src/processing/signal.py`](./src/processing/signal.py) e [`src/data/exporter_h5.py`](./src/data/exporter_h5.py)).
+Este documento explica as decisões tomadas na engenharia de sinal e filtragem digital das 12 derivações do ECG (módulos [`src/processing/signal.py`](../../src/processing/signal.py) e [`src/data/exporter_h5.py`](../../src/data/exporter_h5.py)).
 
 ---
 
@@ -51,7 +51,7 @@ Em redes neurais convolucionais profundas (CNN 1D) e arquiteturas baseadas em At
 
 ### 3.3. Como Tratamos: O Filtro Notch Duplo Comutativo com $Q=30$ e Fase Zero
 
-Para neutralizar completamente a assinatura geográfica dos dados antes que os tensores entrem nas redes neurais, implementamos em [`src/processing/signal.py`](./src/processing/signal.py):
+Para neutralizar completamente a assinatura geográfica dos dados antes que os tensores entrem nas redes neurais, implementamos em [`src/processing/signal.py`](../../src/processing/signal.py):
 
 #### 1. Fator de Qualidade Elevado ($Q=30$) para Preservação Fisiológica
 O filtro Notch (rejeita-faixa estreito) é parametrizado pelo fator de qualidade $Q$:
@@ -128,7 +128,7 @@ O filtro passa-baixa de 45 Hz e o filtro Notch duplo trabalham em sinergia compl
 - Enquanto o contêiner HDF5 armazena os valores em **milivolts físicos absolutos** (garantindo calibração médica), redes neurais profundas (especialmente blocos de Atenção do Transformer e operadores contínuos do Mamba SSM) sofrem instabilidade numérica de gradientes quando alimentadas com canais em escalas muito díspares.
 
 ### 8.2. A Decisão de Padronização no `CardioECGDataset`
-- Implementou-se no [`CardioECGDataset`](./src/data/dataset.py) o parâmetro `standardize=True` com modo `per_lead` (padrão) e `global`.
+- Implementou-se no [`CardioECGDataset`](../../src/data/dataset.py) o parâmetro `standardize=True` com modo `per_lead` (padrão) e `global`.
 - No modo `per_lead`, cada derivação $c \in \{1..12\}$ é centralizada e escalonada independentemente no eixo temporal:
   $$\hat{x}_{c, t} = \frac{x_{c, t} - \mu_c}{\sigma_c + 10^{-6}}$$
 - Isso equaliza o fluxo de gradientes entre todas as derivações, mantendo a geometria local e morfologia de ondas intactas.
@@ -138,11 +138,11 @@ O filtro passa-baixa de 45 Hz e o filtro Notch duplo trabalham em sinergia compl
 ## 9. Mitigação do Desbalanceamento Multilabel (`pos_weights`)
 
 ### 9.1. O Desafio Epidemiológico
-- Diagnósticos rotineiros como Ritmo Sinusal (`SR`) e ECG Normal (`NORM`) abrangem mais de $40\text{--}50\%$ do banco de dados, enquanto emergências clínicas severas como Bloqueio Atrioventricular de 3º Grau (`3AVB`) e Flutter Atrial (`AFLT`) representam menos de $1\%$ dos casos.
+- Diagnósticos rotineiros como Ritmo Sinusal (`SR`) e ECG Normal (`NORM`) abrangem mais de $40\text{--}50\%$ do banco de dados, enquanto emergências clínicas severas como Bloqueio AV de Alto Grau (`HAVB`) e Flutter Atrial (`AFLT`) representam menos de $1\%$ dos casos.
 - Treinar uma função `BCEWithLogitsLoss` clássica sem ponderação induz o modelo a predizer sempre zero para as classes raras, obtendo alta acurácia global artificial mas acurácia diagnóstica nula nas emergências.
 
 ### 9.2. A Decisão de Pré-Cálculo de Pesos no HDF5
-- O módulo [`src/data/exporter_h5.py`](../../src/data/exporter_h5.py) acumula incrementalmente as contagens positivas durante a exportação e calcula a razão de balanceamento para cada uma das 33 classes na partição (ignorando entradas mascaradas com `weight == 0.0`):
+- O módulo [`src/data/exporter_h5.py`](../../src/data/exporter_h5.py) acumula incrementalmente as contagens positivas durante a exportação e calcula a razão de balanceamento para cada uma das 32 classes da Ontologia v4 na partição (ignorando entradas mascaradas com `weight == 0.0`):
   $$\text{pos\_weight}_c = \frac{N_{\text{neg}, c}}{\max(N_{\text{pos}, c}, 1)}$$
 - Esse vetor é gravado como metadado direto no cabeçalho do arquivo HDF5 (`f.attrs["pos_weights"]`) e disponibilizado na propriedade `dataset.pos_weights`, permitindo que os scripts de treino inicializem instantaneamente a função de perda ponderada sem custo de varredura prévia do disco.
 

@@ -2,10 +2,26 @@
 
 Implementa o State Space Model Bidirecional com Duality Estruturada (Mamba-2 SSD,
 Dao & Gu 2024) 100% em PyTorch puro (sem compilação externa C++/CUDA do `mamba-ssm`).
-O algoritmo SSD por blocos converte a recorrência seletiva de espaço de estados em
-multiplicações matriciais densas executadas diretamente nos Tensor Cores da GPU,
-sendo matematicamente equivalente à recorrência passo a passo e dezenas de vezes
-mais rápido que loops sequenciais.
+O algoritmo SSD por blocos (`chunk_size=64`, `n_heads=8`) converte a recorrência
+seletiva de espaço de estados em multiplicações matriciais densas executadas nos
+Tensor Cores da GPU, sendo matematicamente equivalente à recorrência passo a passo
+(`d_model=128`, `n_layers=4`, `d_state=16`, `expand=2`, `conv_kernel=4`,
+`patch_kernel=16`, `patch_stride=8` -> 625 tokens; 519.520 parâmetros treináveis).
+
+Base científica (Arquitetura e Parâmetros):
+  • Mecanismo Seletivo de Espaço de Estados (`d_state=16`, `expand=2`, `conv_kernel=4`, `dt ∈ [0.001, 0.1]`, `A < 0`, gate `SiLU`):
+    - Gu & Dao (2024) — "Mamba: Linear-Time Sequence Modeling with Selective State Spaces" (COLM 2024, arXiv:2312.00752)
+  • Algoritmo SSD Multi-Cabeça por Blocos (`ssd_chunked_scan`, `n_heads=8`, `chunk_size=64`, `_segsum_exp`):
+    - Dao & Gu (2024) — "Transformers are SSMs: Generalized Models and Efficient Algorithms Through Structured State Space Duality" (ICML 2024)
+  • Bidirecionalidade (`BiMambaBlock1D`: forward + backward) e SSMs em ECG 12D:
+    - Zhu et al. (2024) — "Vision Mamba: Efficient Visual Representation Learning with Bidirectional State Space Model" (ICML 2024)
+    - Mehari & Strodthoff (2023) — "Towards quantitative precision for ECG analysis: Leveraging state space models, self-supervision and patient metadata" (IEEE JBHI, 27(11), 5326–5334)
+    - Qiang et al. (2024) — "ECGMamba: Towards Efficient ECG Classification with BiSSM" (IEEE BIBM 2024, arXiv:2406.10098)
+  • Tokenização por Patches Temporais (`patch_kernel=16`, `patch_stride=8`), `RMSNorm`, `SiLU` e Checkpointing:
+    - Nie et al. (2023) — "A Time Series is Worth 64 Words: Long-term Forecasting with Transformers" (ICLR 2023)
+    - Zhang & Sennrich (2019) — "Root Mean Square Layer Normalization" (NeurIPS 2019, 32)
+    - Elfwing, Uchibe & Doya (2018) — "Sigmoid-Weighted Linear Units for Neural Network Function Approximation in Reinforcement Learning" (Neural Networks, 107, 3–11)
+    - Chen et al. (2016) — "Training Deep Nets with Sublinear Memory Cost" (arXiv:1604.06174)
 """
 
 from __future__ import annotations

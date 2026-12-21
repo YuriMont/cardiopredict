@@ -8,7 +8,7 @@ Este diretório reúne as explicações aprofundadas, conceituais e acessíveis 
 
 ### 🚀 Visão Geral e Arquitetura da Esteira
 * 🫀 **[Pipeline de Processamento e Tratamento de Dados](pipeline_processamento_dados.md)**:
-  * Guia técnico e arquitetural unificado de ponta a ponta: ingestão das bases MIMIC-IV-ECG e PTB-XL, limpeza de códigos sentinela e limites AHA no DuckDB, filtragem digital de biossinais (0.5–45 Hz, notch 50/60 Hz, escala em mV), motor ontológico multilabel (33 classes), particionamento no nível do paciente (80/10/10), contêineres HDF5 e integração com PyTorch.
+  * Guia técnico e arquitetural unificado de ponta a ponta: ingestão das bases MIMIC-IV-ECG e PTB-XL, limpeza de códigos sentinela e limites AHA no DuckDB, filtragem digital de biossinais (0.5–45 Hz, notch 50/60 Hz, escala em mV), motor ontológico multilabel (**32 classes — Ontologia v4**), particionamento no nível do paciente (80/10/10), contêineres HDF5 e integração com PyTorch.
 * 🌐 **[Comparativo das Bases de Dados e Estratégia de Harmonização](comparativo_harmonizacao_bases_dados.md)**:
   * Análise aprofundada das disparidades entre MIMIC-IV-ECG (EUA) e PTB-XL (Alemanha): texto livre vs códigos SCP-ECG, redes 50 Hz vs 60 Hz, microvolts vs milivolts, resoluções de amostragem e a esteira de unificação física e ontológica.
 
@@ -22,17 +22,19 @@ Este diretório reúne as explicações aprofundadas, conceituais e acessíveis 
 * 👥 **[Decisões de Seleção e Particionamento por Paciente](decisoes_selecao_particionamento.md)**:
   * A regra de ouro contra a "ilusão dos 99% de acurácia" (prevenção de *data leakage* agrupando por paciente) e a fusão transcontinental entre MIMIC-IV-ECG (EUA) e PTB-XL (Alemanha) contra a "Síndrome do Hospital Único".
 * ❓ **[Decisões sobre Exames Sem Diagnóstico Alvo (`is_supervised_target`)](decisoes_exames_sem_rotulo.md)**:
-  * Por que laudos técnicos inespecíficos não podem ser forçados como "Normais" nem preenchidos com zeros falsos, justificando a exclusão supervisionada de 3,3% dos exames.
+  * Por que laudos técnicos inespecíficos não podem ser forçados como "Normais" nem preenchidos com zeros falsos, justificando a exclusão supervisionada de 0,66% dos exames (5.408 registros na Ontologia v4) e o uso de máscaras contextuais (`weight = 0.0`).
 * 💾 **[Decisões de Armazenamento Físico: HDF5 vs. 800 Mil Arquivos](decisoes_armazenamento_hdf5_arquivos.md)**:
   * Por que não salvar centenas de milhares de arquivos soltos em disco (colapso de *inodes*), como o HDF5 acelera o DataLoader em tempo $O(1)$ e o desacoplamento entre metadados no DuckDB e sinais físicos locais.
 
 ### 🩺 3. Fisiopatologia Clínica e Modelagem Multilabel
 * 🏷️ **[Decisões de Modelagem Multilabel e Taxonomia Clínica](decisoes_taxonomia_multilabel.md)**:
-  * Por que a medicina real exige predição Multilabel independente (`Sigmoid` + `BCEWithLogitsLoss`) em vez de Softmax, a estruturação hierárquica (5 superclasses + 25 patologias de emergência), o escopo territorial de infartos e o tratamento de laudos duvidosos com peso 0,5.
+  * Por que a medicina real exige predição Multilabel independente (`Sigmoid` + `BCEWithLogitsLoss`) em vez de Softmax, a estruturação hierárquica bi-hospitalar da **Ontologia v4 (5 superclasses + 27 subclasses = 32 classes)**, o tratamento de laudos duvidosos (`weight = 0.5`), máscaras contextuais (`weight = 0.0`) e as referências científicas completas.
 * 👁️ **[Anatomia Clínica das 12 Derivações: Guia Visual](anatomia_12_derivacoes_clinica.md)**:
   * Como 10 eletrodos físicos criam 12 "câmeras imaginárias" que monitoram as diferentes paredes do coração (inferior, anterior, lateral e septal) e a correlação com as artérias coronárias no infarto.
 
-### 🔬 4. Processamento de Sinais e Métricas de Validação
+### 🔬 4. Processamento de Sinais, Arquiteturas de Modelos e Métricas
+* 🧠 **[Referências Científicas das Arquiteturas e Parâmetros dos Modelos](decisoes_arquiteturas_modelos.md)**:
+  * Fundamentação bibliográfica detalhada de cada arquitetura implementada (`ECGMLP`, `ECGResNet1D`, `ECGMamba1D` e `ECGHybridResNetMambaMLP`), conectando cada bloco e hiperparâmetro às respectivas pesquisas científicas.
 * 📦 **[Por que WFDB e HDF5? O Papel de Cada Formato](wfdb_vs_hdf5_papeis.md)**:
   * A analogia da cozinha industrial: por que o WFDB é o ingrediente bruto da medicina e o HDF5 é a dose processada e compactada a vácuo para acelerar o treinamento das redes em 30 a 50 vezes.
 * 🔬 **[Decisões de Processamento e Filtragem Digital de Biossinais](decisoes_processamento_sinal.md)**:

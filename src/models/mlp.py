@@ -1,18 +1,21 @@
-"""Módulo da Arquitetura ECGMLP — Baseline Denso com Pooling Adaptativo.
+"""Módulo da Arquitetura ECGMLP — Baseline Denso com Dual Adaptive Pooling.
 
-💡 Fundamentação Teórica e Justificativas de Hiperparâmetros:
-1. `pool_size = 100`:
+💡 Fundamentação Teórica e Justificativas de Arquitetura e Hiperparâmetros
+(1.370.400 parâmetros treináveis na configuração padrão para 32 classes):
+
+1. Dual Adaptive Pooling (`pool_size = 100`, Avg + Max -> `2.400` features):
    Em exames de 10 segundos a 500 Hz (5.000 amostras), a redução temporal adaptativa
    estabelece uma taxa efetiva de 10 Hz (1 ponto a cada 100 ms). Como o ciclo cardíaco
    em repouso dura de 600 a 1.000 ms, essa resolução retém o envelope do sinal, a
    cadência rítmica e arritmias (taquicardia, bradicardia, pausas e fibrilação atrial),
-   evitando o colapso de parâmetros de um flatten ingênuo (60.000 entradas -> 30M+ pesos).
+   evitando o colapso paramétrico de um flatten ingênuo (60.000 entradas -> 30M+ pesos).
+   Concatenar média (`Avg`) e máximo (`Max`) evita apagar picos R pontiagudos.
 
 2. Funil de Camadas Ocultas `hidden_dims = (512, 256)`:
-   Baseado na Teoria do Gargalo de Informação (Information Bottleneck), realiza uma
-   compressão progressiva (1.200 -> 512 -> 256 -> 30). A camada de 512 correlaciona
-   derivações espaciais vizinhas (ex.: derivações inferiores D2, D3, aVF vs. precordiais),
-   enquanto a de 256 sintetiza conceitos diagnósticos sindrômicos latentes.
+   Baseado no Princípio do Gargalo de Informação (Information Bottleneck), realiza uma
+   compressão progressiva (`2.400 -> 512 -> 256 -> 32`). A camada de 512 correlaciona
+   derivações espaciais vizinhas (ex.: D2, D3, aVF vs. precordiais), enquanto a de 256
+   sintetiza conceitos diagnósticos sindrômicos latentes.
 
 3. Ativação `GELU` (Gaussian Error Linear Unit):
    Ao contrário do ReLU tradicional que zera gradientes para valores <= 0 (dying neurons),
@@ -24,13 +27,24 @@
    (pacientes com hipertrofia ventricular apresentam alta voltagem > 2.5 mV, enquanto
    idosos e enfisematosos apresentam baixa voltagem generalizada < 0.5 mV).
 
-5. `Dropout`:
-   Regularização progressiva (0.3 na entrada mais densa, decrescendo nas camadas latentes)
-   para prevenir coadaptação e memorização de ruído pontual de pacientes.
+5. `Dropout` Progressivo (`0.3` -> `max(0.1, dropout * 0.67)`):
+   Regularização mais forte na 1ª camada linear (~89% dos pesos) e atenuada nas camadas
+   latentes para prevenir coadaptação e memorização de ruído pontual de pacientes.
 
-6. Saída Linear (Logits sem Sigmoid):
+6. Saída Linear (32 Logits sem Sigmoid):
    Retorna valores lineares puros para consumo pela função `torch.nn.BCEWithLogitsLoss`,
    que utiliza internamente o truque numérico Log-Sum-Exp para estabilidade matemática.
+
+Base científica (Arquitetura e Parâmetros):
+  • Dual Adaptive Concat Pooling (`pool_size=100`, `Avg + Max`):
+    - Howard & Gugger (2020) — "Fastai: A Layered API for Deep Learning" (Information, 11(2), 108)
+    - Strodthoff et al. (2021) — "Deep Learning for ECG Analysis: Benchmarks and Insights from PTB-XL" (IEEE JBHI, 25(5), 1519–1528)
+  • Funil Denso (`hidden_dims=(512, 256)`):
+    - Tishby & Zaslavsky (2015) — "Deep Learning and the Information Bottleneck Principle" (IEEE ITW, 1–5)
+  • `BatchNorm1d`, `GELU` e `Dropout` Progressivo (`0.3 -> 0.2`):
+    - Ioffe & Szegedy (2015) — "Batch Normalization: Accelerating Deep Network Training by Reducing Internal Covariate Shift" (ICML 2015, 448–456)
+    - Hendrycks & Gimpel (2016) — "Gaussian Error Linear Units (GELUs)" (arXiv:1606.08415)
+    - Srivastava et al. (2014) — "Dropout: A Simple Way to Prevent Neural Networks from Overfitting" (JMLR, 15(56), 1929–1958)
 """
 
 from __future__ import annotations

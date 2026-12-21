@@ -2,8 +2,27 @@
 
 Opera diretamente sobre os 5.000 pontos temporais (500 Hz) das 12 derivações,
 extraindo características morfológicas finas (ondas P, complexos QRS, ondas Q
-necróticas, ponto J e segmento ST) por meio de 4 estágios residuais 1D com
-blocos Squeeze-and-Excitation (SE) e Dual Global Pooling (Avg + Max).
+necróticas, ponto J e segmento ST) por meio de 4 estágios residuais 1D
+(`layers=(2, 2, 2, 2)`, canais `64 -> 128 -> 256 -> 512`, `kernel_size=7`,
+stem `k=15, s=2` = 30 ms) com blocos Squeeze-and-Excitation (`SEBlock1D`,
+`reduction=8`) e Dual Global Pooling (`Avg + Max` -> 1.024 -> 32 logits;
+8.944.288 parâmetros treináveis na configuração padrão).
+
+Base científica (Arquitetura e Parâmetros):
+  • Topologia Residual em 4 Estágios (`layers=(2, 2, 2, 2)`, `shortcut` 1x1, `64->512`):
+    - He et al. (2016) — "Deep Residual Learning for Image Recognition" (CVPR 2016, 770–778)
+  • ResNet-1D Ponta a Ponta em ECG com Kernels Largos (stem `k=15`, blocos `k=7`) e Concat Pooling:
+    - Hannun et al. (2019) — "Cardiologist-level arrhythmia detection and classification in ambulatory electrocardiograms using a deep neural network" (Nature Medicine, 25(1), 65–69)
+    - Ribeiro et al. (2020) — "Automatic diagnosis of the 12-lead ECG using a deep neural network" (Nature Communications, 11, 1760)
+    - Strodthoff et al. (2021) — "Deep Learning for ECG Analysis: Benchmarks and Insights from PTB-XL" (IEEE JBHI, 25(5), 1519–1528)
+  • Atenção de Canal `SEBlock1D` (`use_se=True`, `reduction=8`):
+    - Hu, Shen & Sun (2018) — "Squeeze-and-Excitation Networks" (CVPR 2018, 7132–7141)
+    - Zhu, Zhao & Feng (2020) — "Classification of Cardiac Abnormalities From ECG Signals Using SE-ResNet" (Computing in Cardiology / PhysioNet 2020, vol. 47)
+  • Normalização, Ativação e Regularização (`BatchNorm1d`, `GELU`, `Dropout`, Dual Global Pooling):
+    - Ioffe & Szegedy (2015) — "Batch Normalization" (ICML 2015, 448–456)
+    - Hendrycks & Gimpel (2016) — "Gaussian Error Linear Units (GELUs)" (arXiv:1606.08415)
+    - Srivastava et al. (2014) — "Dropout" (JMLR, 15(56), 1929–1958)
+    - Howard & Gugger (2020) — "Fastai: A Layered API for Deep Learning" (Information, 11(2), 108)
 """
 
 from __future__ import annotations

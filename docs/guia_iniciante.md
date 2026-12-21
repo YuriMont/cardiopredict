@@ -9,7 +9,7 @@ Aqui explicamos **o que este projeto faz**, **como o código funciona** e **quai
 ## 🎯 1. O Projeto em 3 Frases
 
 1. O **CardioPredict** é um sistema de inteligência artificial que recebe exames de **Eletrocardiograma (ECG)** de hospitais e identifica se o paciente está sofrendo de problemas cardíacos (como infarto ou arritmias).
-2. Ele é **Multilabel**: em vez de tentar adivinhar apenas uma doença, ele avalia simultaneamente **33 condições e achados clínicos diferentes** para o mesmo paciente (pois na vida real uma pessoa pode ter arritmia e infarto ao mesmo tempo).
+2. Ele é **Multilabel**: em vez de tentar adivinhar apenas uma doença, ele avalia simultaneamente **32 condições e achados clínicos diferentes (Ontologia v4)** para o mesmo paciente (pois na vida real uma pessoa pode ter arritmia e infarto ao mesmo tempo).
 3. Ele unifica mais de **820 mil exames reais** dos maiores bancos de dados hospitalares do mundo (**MIMIC-IV-ECG** nos EUA e **PTB-XL** na Alemanha) organizados em um banco de altíssima velocidade ([DuckDB](https://duckdb.org/)).
 
 ---
@@ -39,7 +39,7 @@ O sinal elétrico que sai do corpo humano é muito fraco (em torno de **1 a 2 mi
 [Tremor Muscular / Ansiedade] ────┘
 ```
 
-Nosso módulo [`src/processing/signal.py`](file:///home/yuri-monteiro/Documentos/projetos/cadiopredict20/server/src/processing/signal.py) resolve isso em etapas:
+Nosso módulo [`src/processing/signal.py`](../src/processing/signal.py) resolve isso em etapas:
 
 1. **Reordenação Anatômica**:
    * *O problema*: O hospital dos EUA salvava as derivações numa ordem e o hospital da Alemanha em outra.
@@ -56,23 +56,42 @@ Nosso módulo [`src/processing/signal.py`](file:///home/yuri-monteiro/Documentos
 
 ---
 
-## 🏷️ 4. Como funcionam os Diagnósticos? (As 30 Classes)
+## 🏷️ 4. Como funcionam os Diagnósticos? (As 32 Classes da Ontologia v4)
 
 Muitos projetos didáticos de Machine Learning fazem classificação simples ("Tem infarto ou Não tem"). Mas na medicina real isso é perigoso: um paciente idoso na emergência pode ter **Infarto Agudo** concomitante com **Fibrilação Atrial** e um **Bloqueio de Ramo**.
 
-Nosso módulo [`src/processing/ontology.py`](file:///home/yuri-monteiro/Documentos/projetos/cadiopredict20/server/src/processing/ontology.py) organiza o diagnóstico em duas camadas:
+Nosso módulo [`src/processing/ontology.py`](../src/processing/ontology.py) organiza o diagnóstico em duas camadas com **100% de cobertura bi-hospitalar** (MIMIC-IV-ECG e PTB-XL):
 
 * **5 Superclasses Clínicas (As grandes famílias)**:
   1. `NORM`: Exame normal.
-  2. `MI`: Infarto do Miocárdio.
-  3. `STTC`: Alterações isquêmicas de repolarização.
+  2. `MI`: Infarto do Miocárdio / lesão isquêmica.
+  3. `STTC`: Alterações isquêmicas de repolarização (ST/T).
   4. `CD`: Distúrbios e atrasos na condução elétrica (bloqueios).
-  5. `HYP`: Sobrecarga / aumento do músculo cardíaco (hipertrofia).
-* **25 Subclasses Específicas**:
-  * Emergências críticas: `STEMI` (Infarto grave com supra de ST), `AMI` (Infarto anterior), `AFIB` (Fibrilação atrial), etc.
+  5. `HYP`: Sobrecarga / aumento do músculo cardíaco (hipertrofia e sobrecarga atrial).
+* **27 Subclasses Específicas**:
+  * **Ritmos e Dispositivos (9)**: `AFIB` (Fibrilação Atrial), `AFLT` (Flutter Atrial), `SR` (Ritmo Sinusal), `SBRAD`, `STACH`, `PVC`, `PAC`, `PACE` (Marca-passo) e `SVT` (Taquicardia Supraventricular).
+  * **Infarto / Lesão por Território (3)**: `AMI` (Anterior), `IMI` (Inferior) e `LMI` (Lateral).
+  * **Condução (7)**: `CLBBB`, `CRBBB`, `IRBBB`, `LAFB`, `1AVB`, `HAVB` (Bloqueio AV de Alto Grau — 2º/3º grau) e `IVCD`.
+  * **Hipertrofias e Sobrecargas (3)**: `LVH`, `RVH` e `LAE` (Sobrecarga Atrial Esquerda).
+  * **Repolarização / Isquemia (3)**: `STTC_ISCA`, `STTC_ISCI` e `LNGQT` (QT Longo).
+  * **Forma (2)**: `STD` (Infradesnivelamento de ST) e `LVOLT` (Baixa Voltagem de QRS).
 
-### Incerteza Médica (Pesos de Perda)
-Quando o laudo do médico diz *"possível infarto"* ou *"não se pode afastar isquemia"*, o sistema não descarta nem finge certeza absoluta: ele atribui um peso de **$0.5$** (contra **$1.0$** para diagnósticos certos). No treinamento da rede neural, a perda é ponderada para respeitar essa incerteza.
+### Incerteza Médica e Máscaras (Pesos de Perda)
+* **`1.0` (Certeza clínica)**: diagnóstico firme e categórico.
+* **`0.5` (Incerteza)**: quando o laudo diz *"possível infarto"* ou *"não se pode afastar isquemia"* (ou `likelihood < 80` no PTB-XL), o sistema atenua o gradiente pela metade no treino e isola apenas rótulos firmes (`1.0`) na avaliação padrão-ouro (`U-Ignore`).
+* **`0.0` (Máscara contextual)**: ignora classes não laudadas quando o aparelho suspende a análise (ex.: marca-passo *"no further analysis"*), evitando falsos negativos silenciosos.
+
+### Base Científica (Ontologia v4)
+* **PTB-XL / PTB-XL+**:
+  * Wagner et al. (2020) — *PTB-XL, a large publicly available electrocardiography dataset* (*Scientific Data*, 7, 154).
+  * Strodthoff et al. (2021) — *Deep Learning for ECG Analysis: Benchmarks and Insights from PTB-XL* (*IEEE JBHI*, 25(5), pp. 1519–1528).
+  * Strodthoff et al. (2023) — *PTB-XL+, a comprehensive electrocardiographic feature dataset* (*Scientific Data*, 10, 279).
+* **PhysioNet / CinC SNOMED-CT**:
+  * Perez Alday et al. (2020/2021) — *Classification of 12-lead ECGs: The PhysioNet/Computing in Cardiology Challenge 2020* (*Physiological Measurement*, 41(12), 124003).
+  * Reyna et al. (2022) — *Issues in the automated classification of multilead ECGs using heterogeneous labels and populations* (*Physiological Measurement*, 43(8), 084001).
+* **Diretriz AHA/ACCF/HRS Parte II e CheXpert**:
+  * Mason et al. (2007) — *Recommendations for the Standardization and Interpretation of the Electrocardiogram: Part II: The Electrocardiography Diagnostic Statement List* (*Circulation*, 115(10), pp. 1306–1324).
+  * Irvin et al. (2019) — *CheXpert: A Large Chest Radiograph Dataset with Uncertainty Labels and Expert Comparison* (*AAAI*, 33(01), pp. 590–597).
 
 ---
 
@@ -80,7 +99,7 @@ Quando o laudo do médico diz *"possível infarto"* ou *"não se pode afastar is
 
 Dois dos grandes erros em projetos de IA em biossinais são tentar carregar tudo em memória RAM com Pandas ou salvar 800 mil arquivos `.csv` soltos na máquina (o que trava o sistema operacional Linux pelo estouro de *inodes*).
 
-* **DuckDB ([`data/cardiopredict.duckdb`](file:///home/yuri-monteiro/Documentos/projetos/cadiopredict20/server/data/cardiopredict.duckdb))**:
+* **DuckDB ([`data/cardiopredict.duckdb`](../data/cardiopredict.duckdb))**:
   * Funciona como um SQLite, mas ultrarrápido para análises colunares.
   * Guarda metadados, idades, laudos, tabelas de pacientes e os rótulos de cada exame.
   * Executa consultas em menos de 10 milissegundos sobre 820.000 linhas.
@@ -98,7 +117,7 @@ Dois dos grandes erros em projetos de IA em biossinais são tentar carregar tudo
 Se um paciente ficou internado 5 dias, ele pode ter feito 8 exames de ECG. A caixa torácica dele tem formato único e impedância elétrica característica.
 Se colocarmos o exame de segunda-feira no **Treino** e o de quarta-feira no **Teste**, a rede neural pode "decorar" o paciente em vez de aprender a doença cardíaca.
 
-Por isso, em [`src/data/split.py`](file:///home/yuri-monteiro/Documentos/projetos/cadiopredict20/server/src/data/split.py), a separação é **estritamente por paciente (`patient_uid`)**:
+Por isso, em [`src/data/split.py`](../src/data/split.py), a separação é **estritamente por paciente (`patient_uid`)**:
 * **Treino**: 80% dos pacientes.
 * **Validação**: 10% dos pacientes.
 * **Teste**: 10% dos pacientes.
@@ -123,13 +142,13 @@ Você verá um menu amigável no terminal permitindo:
 
 ### Opção 2: Iniciar o Dashboard Visual Diretamente
 ```bash
-uv run streamlit run src/dashboard.py
+uv run streamlit run src/visualization/dashboard.py
 ```
-Isso abrirá no seu navegador uma aplicação completa com gráficos interativos do traçado das 12 derivações, distribuição das doenças e medições cardíacas.
+Isso abrirá no seu navegador uma aplicação completa (7 abas) com gráficos interativos do traçado das 12 derivações, distribuição das 32 classes, medições cardíacas, métricas dos modelos e explicabilidade clínica (XAI).
 
 ### Opção 3: Executar a Suíte de Testes
 ```bash
-uv run python -m unittest tests/test_data_pipeline.py
+uv run python -m unittest discover -s tests -p "test_*.py"
 ```
 
 ---
@@ -141,7 +160,9 @@ uv run python -m unittest tests/test_data_pipeline.py
 | **ECG / EKG** | Eletrocardiograma (exame que mede a eletricidade do coração). |
 | **Derivação (Lead)** | Ângulo de visão elétrica do coração (são 12 no total). |
 | **AFIB (Fibrilação Atrial)** | Arritmia muito frequente onde o átrio treme desordenadamente. |
-| **STEMI** | Infarto com supradesnivelamento do segmento ST (emergência com risco iminente de morte). |
+| **AMI / IMI / LMI** | Infarto do Miocárdio nas paredes Anterior (`AMI`), Inferior (`IMI`) ou Lateral (`LMI`). |
+| **HAVB** | Bloqueio Atrioventricular de Alto Grau (2º ou 3º grau — emergência de condução). |
+| **XAI (Explainable AI)** | Métodos que mostram *qual trecho do traçado e quais derivações* motivaram a predição da IA (Grad-CAM 1D, Integrated Gradients, Lead Occlusion). |
 | **MIMIC-IV-ECG** | Grande banco público com ~800 mil exames de emergência do hospital Beth Israel Deaconess (Boston, EUA). |
 | **PTB-XL** | Banco clínico alemão padrão ouro da PhysioNet com ~21 mil exames anotados por cardiologistas. |
 | **DuckDB** | Banco de dados analítico veloz armazenado em um único arquivo local. |

@@ -24,7 +24,7 @@ O coração humano é uma bomba muscular tridimensional alimentada por três gra
 | :--- | :--- | :--- | :--- |
 | **DII, DIII, aVF** | **Parede Inferior** (base do coração, apoiada sobre o diafragma) | Artéria Coronária Direita (CD) | `IMI` (Infarto Inferior) / `STTC_ISCI` |
 | **V1, V2** | **Parede Septal** (septo interventricular que divide os dois ventrículos) | Artéria Descendente Anterior (DA) - ramos septais | `AMI` (Infarto Anterior/Septal) |
-| **V3, V4** | **Parede Anterior** (frente do ventrículo esquerdo) | Artéria Descendente Anterior (DA) | `AMI` (Infarto Anterior) / `STEMI` |
+| **V3, V4** | **Parede Anterior** (frente do ventrículo esquerdo) | Artéria Descendente Anterior (DA) | `AMI` (Infarto Anterior) / `MI` / `STTC_ISCA` |
 | **DI, aVL, V5, V6** | **Parede Lateral** (lado esquerdo superior e inferior) | Artéria Circunflexa (CX) ou Ramos Diagonais | `LMI` (Infarto Lateral) |
 | **aVR** | **Cavidade Interna / Ventrículo Direito** | Tronco da Coronária Esquerda (TCE) se houver supra | Indicador de gravidade extrema |
 
@@ -32,7 +32,7 @@ O coração humano é uma bomba muscular tridimensional alimentada por três gra
 
 ## 3. Por que a Ordem dos Canais Deve ser Rigorosamente Padronizada?
 
-No módulo [`src/core/constants.py`](src/core/constants.py), definimos uma lista imutável:
+No módulo [`src/core/constants.py`](../../src/core/constants.py), definimos uma lista imutável:
 ```python
 STANDARD_LEADS = [
     "I",
@@ -55,5 +55,5 @@ Na medicina diagnóstica de infarto, uma alteração em apenas uma derivação i
 
 ### 3.2. Como a Convolução 1D Aprende essa Relação
 Ao padronizar os canais de entrada da rede neural como uma matriz `(12, 5000)`, os filtros convolucionais 1D e blocos residuais do modelo aprendem a comparar os padrões de vizinhança elétrica:
-- O modelo aprende que se `V2` e `V3` apresentarem supradesnivelamento simultâneo com onda T hiperaguda, trata-se de uma oclusão crítica da artéria descendente anterior, disparando as classes `AMI = 1` e `STEMI = 1`.
+- O modelo aprende que se `V2` e `V3` apresentarem supradesnivelamento simultâneo com onda T hiperaguda, trata-se de uma oclusão crítica da artéria descendente anterior, disparando as classes `AMI = 1` e `MI = 1`.
 - Se as derivações entrassem embaralhadas, essa correlação espacial seria perdida.

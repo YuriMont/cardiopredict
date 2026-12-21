@@ -1,6 +1,6 @@
 # Limitadores de Integridade Física do Sinal (Flatline, NaNs e Picos)
 
-Este documento explica os critérios de descarte e tolerância para garantir a integridade biofísica dos sinais de ECG brutos (módulo [`src/processing/signal.py`](./src/processing/signal.py)).
+Este documento explica os critérios de descarte e tolerância para garantir a integridade biofísica dos sinais de ECG brutos (módulo [`src/processing/signal.py`](../../src/processing/signal.py)).
 
 ---
 

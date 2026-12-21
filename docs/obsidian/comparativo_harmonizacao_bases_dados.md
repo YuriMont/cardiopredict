@@ -100,3 +100,18 @@ Como ambas as bases foram divididas individualmente na proporção 80% / 10% / 1
    - **Teste Global Transcontinental (82.448 exames)**: Avalia a acurácia, Macro AUROC e Sensibilidade no cenário misto global de ambiente hospitalar generalizado.
    - **Teste Isolado no PTB-XL / Dobra 10 (2.198 exames)**: Avalia o modelo exclusivamente na partição de referência internacional do PTB-XL, viabilizando comparação direta e fidedigna com os modelos do estado da arte (SOTA) publicados na literatura acadêmica mundial (PhysioNet Challenge).
 
+---
+
+## 4. Base Científica da Harmonização (Ontologia v4)
+
+* **PTB-XL / PTB-XL+**:
+  * **Wagner et al. (2020)** — *PTB-XL, a large publicly available electrocardiography dataset* (*Scientific Data*, 7, 154).
+  * **Strodthoff et al. (2021)** — *Deep Learning for ECG Analysis: Benchmarks and Insights from PTB-XL* (*IEEE JBHI*, 25(5), pp. 1519–1528).
+  * **Strodthoff et al. (2023)** — *PTB-XL+, a comprehensive electrocardiographic feature dataset* (*Scientific Data*, 10, 279).
+* **PhysioNet / CinC SNOMED-CT**:
+  * **Perez Alday et al. (2020/2021)** — *Classification of 12-lead ECGs: The PhysioNet/Computing in Cardiology Challenge 2020* (*Physiological Measurement*, 41(12), 124003).
+  * **Reyna et al. (2022)** — *Issues in the automated classification of multilead ECGs using heterogeneous labels and populations* (*Physiological Measurement*, 43(8), 084001).
+* **Diretriz AHA/ACCF/HRS Parte II e CheXpert**:
+  * **Mason et al. (2007)** — *Recommendations for the Standardization and Interpretation of the Electrocardiogram: Part II: The Electrocardiography Diagnostic Statement List* (*Circulation*, 115(10), pp. 1306–1324).
+  * **Irvin et al. (2019)** — *CheXpert: A Large Chest Radiograph Dataset with Uncertainty Labels and Expert Comparison* (*AAAI*, 33(01), pp. 590–597).
+

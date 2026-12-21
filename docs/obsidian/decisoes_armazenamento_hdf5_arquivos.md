@@ -56,11 +56,11 @@ Os próprios eletrocardiógrafos originais gravam os exames em inteiros de 16 bi
 Uma dúvida frequente de desenvolvedores e auditores é:
 > *"Por que o banco DuckDB contém 821 mil exames, mas o diretório de dados da máquina possui um volume menor de arquivos brutos `.hea`/`.dat`?"*
 
-### 3.1. A Estratégia de Desenvolvimento
+### 3.1. A Estratégia de Desenvolvimento e Escala
 - **A Base DuckDB (`cardiopredict.duckdb`):** Contém os metadados relacionais completos, históricos clínicos, idades, sexos, medições fisiológicas e laudos médicos de **todos os 821.834 exames** das bases mundiais MIMIC-IV-ECG e PTB-XL. Isso permite auditar estatisticamente toda a população de pacientes instantaneamente via SQL.
-- **Os Sinais Físicos Brutos (`data/`):** Os arquivos de ondas físicas brutas do MIMIC somam vários terabytes se baixados integralmente. Em ambientes locais de desenvolvimento, trabalha-se com a totalidade dos exames do PTB-XL (21.799 exames) somada a uma amostra estratificada maciça do MIMIC (~73.000 exames físicos já presentes no disco local, totalizando mais de 95 mil gravações completas).
+- **Os Sinais Físicos Brutos (`data/`) e Exportados (`data/processed/*.h5`):** O pipeline suporta tanto ambientes locais reduzidos (amostra parcial do MIMIC + PTB-XL completo) quanto a base integral completa (~91 GiB nos contêineres `train.h5`, `val.h5` e `test.h5` em `float16`).
 
 ### 3.2. Sincronização Inteligente via Código
-O exportador [`src/data/exporter_h5.py`](src/data/exporter_h5.py) faz uma checagem rápida de existência do arquivo antes de processá-lo:
+O exportador [`src/data/exporter_h5.py`](../../src/data/exporter_h5.py) faz uma checagem rápida de existência do arquivo antes de processá-lo:
 - Se o exame físico está presente no disco e passa no filtro de qualidade, ele é gravado no HDF5 e o DuckDB recebe seu índice posicional exato (`hdf5_index = N`).
 - Se o exame físico ainda não foi baixado na máquina, o DuckDB mantém `hdf5_index = NULL` e o exame não entra na partição de treino daquela máquina, mantendo a integridade matemática de índices sem quebras.

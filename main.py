@@ -147,8 +147,8 @@ def show_beginner_guide() -> None:
     tomada elétrica da parede (filtro Notch em 50 e 60 Hz).
 
  3. Abordagem Multilabel (A medicina real):
-    O modelo avalia 30 doenças simultaneamente, pois pacientes graves
-    frequentemente têm arritmia e infarto ao mesmo tempo.
+    O modelo avalia 32 condições clínicas simultaneamente (Ontologia v4),
+    pois pacientes graves frequentemente têm arritmia e infarto ao mesmo tempo.
 
  4. Prevenção de Data Leakage (Vazamento de dados):
     Treino, Validação e Teste são separados estritamente por PACIENTE,
@@ -613,7 +613,7 @@ def show_model_metrics(
     batch_size: int = 512,
     num_workers: int | None = None,
 ) -> None:
-    """Exibe no terminal o relatório completo (globais + 33 classes) do checkpoint salvo."""
+    """Exibe no terminal o relatório completo (globais + 32 classes) do checkpoint salvo."""
     from models.evaluation import (
         evaluate_checkpoint,
         load_metrics_report,
@@ -997,17 +997,17 @@ def choose_and_run_models() -> None:
 
     choice = input(" Digite o número da sua opção: ").strip()
     if choice == "1":
-        run_model_pipeline(model_name="mlp", tune=False, epochs=5)
+        run_model_pipeline(model_name="mlp", tune=False, epochs=15)
     elif choice == "2":
-        run_model_pipeline(model_name="mlp", tune=True, epochs=5, trials=5)
+        run_model_pipeline(model_name="mlp", tune=True, epochs=15, trials=5)
     elif choice == "3":
         run_model_pipeline(model_name="resnet", tune=False, epochs=15)
     elif choice == "4":
         run_model_pipeline(model_name="resnet", tune=True, epochs=15, trials=8)
     elif choice == "5":
-        run_model_pipeline(model_name="mamba", tune=False, epochs=12)
+        run_model_pipeline(model_name="mamba", tune=False, epochs=15)
     elif choice == "6":
-        run_model_pipeline(model_name="mamba", tune=True, epochs=12, trials=6)
+        run_model_pipeline(model_name="mamba", tune=True, epochs=15, trials=6)
     elif choice == "7":
         run_model_pipeline(model_name="hybrid", tune=False, epochs=15)
     elif choice == "8":
@@ -1040,7 +1040,7 @@ def interactive_menu() -> None:
         print(" [4] 🧪 Executar Testes Automatizados")
         print(" [5] 📖 Ler Resumo do Guia do Iniciante")
         print(" [6] 🤖 Treinar e Avaliar Modelos de Deep Learning (MLP, Optuna)")
-        print(" [7] 📋 Ver Métricas Detalhadas do Modelo Salvo (30 Classes)")
+        print(" [7] 📋 Ver Métricas Detalhadas do Modelo Salvo (32 Classes)")
         print(" [8] 🔎 Explicabilidade Clínica e Acadêmica (XAI)")
         print(" [0] 🚪 Sair")
         print("-" * 65)
@@ -1163,7 +1163,7 @@ def parse_arguments() -> argparse.Namespace:
         "--eval",
         type=str,
         default=None,
-        help="Exibe o relatório clínico completo (33 classes) do checkpoint salvo (ex: mlp, resnet, mamba, hybrid).",
+        help="Exibe o relatório clínico completo (32 classes) do checkpoint salvo (ex: mlp, resnet, mamba, hybrid).",
     )
     parser.add_argument(
         "--split",

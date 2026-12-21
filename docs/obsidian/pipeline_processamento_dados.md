@@ -24,8 +24,8 @@ flowchart TD
     subgraph S2["2. Tratamento Relacional & Fisiológico"]
         T1 --> MEAS["Limpeza de Medições\n(Códigos Sentinela & Limites AHA)"]
         T1 --> SPLIT["Particionamento por Paciente\n(80% Treino / 10% Val / 10% Teste)"]
-        T1 --> ONTO["Harmonização Ontológica\n(MIMIC Regex + PTB-XL SCP-ECG)"]
-        ONTO --> LBL_TBL["ecg_processed_labels\n(30 Classes + Vetor de Pesos)"]
+        T1 --> ONTO["Harmonização Ontológica v4\n(MIMIC Regex + PTB-XL SCP-ECG -> SNOMED-CT)"]
+        ONTO --> LBL_TBL["ecg_processed_labels\n(32 Classes + Vetor de Pesos 1.0/0.5/0.0)"]
     end
 
     subgraph S3["3. Pré-Processamento e Filtragem de Biossinais"]
@@ -49,7 +49,7 @@ flowchart TD
         EXPORT --> H5_TEST["data/processed/test.h5"]
         H5_TRAIN --> DATASET["CardioECGDataset (PyTorch)"]
         DATASET --> DATALOADER["PyTorch DataLoader (Batching / Workers)"]
-        DATALOADER --> MODEL["Modelos 1D (CNN, ResNet, Mamba, Transformer)"]
+        DATALOADER --> MODEL["Modelos 1D (MLP, ResNet-1D, Mamba-1D, Híbrido)"]
     end
 ```
 
@@ -59,15 +59,15 @@ flowchart TD
 
 Os metadados tabulares e diagnósticos de ambas as bases são consolidados em um banco colunar embutido de altíssimo desempenho: `data/cardiopredict.duckdb`.
 
-* **Módulo responsável**: [`src/data/database.py`](file:///home/yuri-monteiro/Documentos/projetos/cadiopredict20/server/src/data/database.py)
-* **Script de migração**: `python src/data/database.py`
+* **Módulo responsável**: [`src/data/database.py`](../../src/data/database.py)
+* **Script de migração**: `uv run python src/data/database.py`
 
 ### Principais Tabelas Relacionais:
 1. `patients`: Cadastro unificado dos pacientes (`patient_uid`, sexo, idade calculada no exame).
-2. `ecg_records`: Catálogo mestre dos 821.834 exames com metadados do hardware (frequência de amostragem original, caminho relativo do arquivo WFDB, partição `split`, indicador `is_signal_valid`). No PTB-XL, vincula-se exclusivamente a versão de alta resolução `records500/` (`filename_hr` a 500 Hz), ignorando a pasta redundante `records100/` para evitar duplicatas artificiais dos mesmos 21.837 exames.
-3. `ecg_measurements`: Intervalos clínicos computados pelo algoritmo do eletrocardiógrafo (frequência cardíaca, intervalo PR, duração QRS, intervalo QT, QT corrigido e eixos elétricos frontais).
+2. `ecg_records`: Catálogo mestre dos 821.834 exames com metadados do hardware (frequência de amostragem original, caminho relativo do arquivo WFDB, partição `split`). No PTB-XL, vincula-se exclusivamente a versão de alta resolução `records500/` (`filename_hr` a 500 Hz), ignorando a pasta redundante `records100/` para evitar duplicatas artificiais.
+3. `ecg_measurements`: Intervalos clínicos computados pelo algoritmo do eletrocardiógrafo (frequência cardíaca, intervalo PR, duração QRS, intervalo QT e eixos elétricos frontais).
 4. `ecg_labels`: Declarações diagnósticas originais por exame (laudos de texto livre do MIMIC e dicionários de termos SCP do PTB-XL).
-5. `ecg_processed_labels`: Matriz multilabel harmonizada (30 colunas de rótulo binário e 30 colunas de pesos de incerteza).
+5. `ecg_processed_labels`: Matriz multilabel harmonizada da **Ontologia v4** (**32 colunas** de rótulo binário `label_*`, **32 colunas** de pesos de confiança/máscara `weight_*`, `is_supervised_target`, `is_signal_valid` e `hdf5_index`).
 
 ---
 
@@ -75,23 +75,23 @@ Os metadados tabulares e diagnósticos de ambas as bases são consolidados em um
 
 Os eletrocardiógrafos digitais de hospitais registram medições automáticas de intervalos e eixos, mas frequentemente utilizam **códigos sentinela** para indicar falha de cálculo ou eletrodo desconectado.
 
-* **Módulo responsável**: [`src/processing/measurements.py`](file:///home/yuri-monteiro/Documentos/projetos/cadiopredict20/server/src/processing/measurements.py)
+* **Módulo responsável**: [`src/processing/measurements.py`](../../src/processing/measurements.py)
 * **Decisão documentada**: [limites_fisiologicos_medicoes.md](limites_fisiologicos_medicoes.md)
 
 ### Tratamento de Códigos Sentinela de Hardware:
 Valores como `29999`, `32767`, `-32768` e `65535` são códigos de saturação ou falha interna do circuito de medição do fabricante. Esses valores são automaticamente convertidos para `NaN` (`NULL` no DuckDB).
 
-### Limites Fisiológicos Válidos (Diretrizes AHA/ACC):
+### Limites Fisiológicos Válidos (Diretrizes AHA/ACCF/HRS — [`src/core/constants.py`](../../src/core/constants.py)):
 Qualquer valor fora das seguintes faixas biologicamente plausíveis é tratado como inconsistente e substituído por `NULL`:
 
 | Parâmetro | Unidade | Faixa Plausível Mínima | Faixa Plausível Máxima | Comentário Clínico |
 | :--- | :---: | :---: | :---: | :--- |
-| **Frequência Cardíaca (HR)** | bpm | 20 | 300 | Abaixo de 20 é assistolia/bradicardia extrema; acima de 300 é flutter ventricular. |
-| **Intervalo PR** | ms | 80 | 400 | Condução atrioventricular (tempo entre início da onda P e início do QRS). |
-| **Duração QRS** | ms | 40 | 250 | Despolarização ventricular (acima de 120 ms indica bloqueio de ramo). |
-| **Intervalo QT** | ms | 200 | 700 | Repolarização ventricular total. |
-| **Intervalo QTc (Bazett)** | ms | 250 | 750 | QT corrigido pela frequência cardíaca. |
-| **Eixos Frontais (P, QRS, T)** | graus (°) | -180 | 180 | Ângulos no plano frontal do triângulo de Einthoven. |
+| **Intervalo R-R** | ms | 200 | 3000 | Corresponde à faixa de **20 a 300 bpm** de frequência cardíaca. |
+| **Duração da Onda P** | ms | 30 | 200 | Despolarização atrial (calculado como `p_end - p_onset`). |
+| **Intervalo PR** | ms | 60 | 450 | Condução atrioventricular (`qrs_onset - p_onset`, inclui WPW e BAV 1º grau). |
+| **Duração QRS** | ms | 40 | 300 | Despolarização ventricular (`qrs_end - qrs_onset`, inclui bloqueios de ramo). |
+| **Intervalo QT** | ms | 200 | 700 | Repolarização ventricular total (`t_end - qrs_onset`). |
+| **Eixos Frontais (P, QRS, T)** | graus (°) | -180 | 360 | Ângulos no plano frontal (aceita convenções $[-180, 180]$ e $[0, 360]$). |
 
 ---
 
@@ -99,7 +99,7 @@ Qualquer valor fora das seguintes faixas biologicamente plausíveis é tratado c
 
 O sinal bruto do eletrocardiograma é sujeito a diversos ruídos: respiração do paciente (oscilação de baixa frequência na linha de base), tremor muscular (eletromiograma de alta frequência), ruído da rede elétrica (50 Hz na Europa, 60 Hz nas Américas) e desconexão parcial de eletrodos.
 
-* **Módulo responsável**: [`src/processing/signal.py`](file:///home/yuri-monteiro/Documentos/projetos/cadiopredict20/server/src/processing/signal.py)
+* **Módulo responsável**: [`src/processing/signal.py`](../../src/processing/signal.py)
 * **Decisão documentada**: [decisoes_processamento_sinal.md](decisoes_processamento_sinal.md) e [limitadores_qualidade_sinal.md](limitadores_qualidade_sinal.md)
 
 ### Etapas da Cadeia de Processamento de Sinal:
@@ -149,41 +149,54 @@ O sinal bruto do eletrocardiograma é sujeito a diversos ruídos: respiração d
 
 ---
 
-## 🏷️ 5. Harmonização Ontológica Multilabel
+## 🏷️ 5. Harmonização Ontológica Multilabel (Ontologia v4 — 32 Classes)
 
-Na prática clínica cardiológica, um único eletrocardiograma quase nunca apresenta uma única patologia isolada. Um paciente com infarto agudo pode apresentar concomitantemente fibrilação atrial e bloqueio de ramo esquerdo. Por essa razão, a modelagem é estritamente **Multilabel** (saídas com ativação `Sigmoid` e função de custo `BCEWithLogitsLoss`).
+Na prática clínica cardiológica, um único eletrocardiograma quase nunca apresenta uma única patologia isolada. Um paciente com infarto agudo pode apresentar concomitantemente fibrilação atrial e bloqueio de ramo esquerdo. Por essa razão, a modelagem é estritamente **Multilabel** (saídas com ativação `Sigmoid` e função de custo `BCEWithLogitsLoss` mascarada/ponderada).
 
-* **Módulo responsável**: [`src/processing/ontology.py`](file:///home/yuri-monteiro/Documentos/projetos/cadiopredict20/server/src/processing/ontology.py)
-* **Geração relacional**: [`src/data/labels.py`](file:///home/yuri-monteiro/Documentos/projetos/cadiopredict20/server/src/data/labels.py)
+* **Módulo responsável**: [`src/processing/ontology.py`](../../src/processing/ontology.py)
+* **Geração relacional**: [`src/data/labels.py`](../../src/data/labels.py)
 * **Decisão documentada**: [decisoes_taxonomia_multilabel.md](decisoes_taxonomia_multilabel.md)
 
-### As 30 Classes Alvo Padronizadas (`TARGET_CLASSES`):
+### As 32 Classes Alvo Bi-Hospitalares (`TARGET_CLASSES`):
 
-#### 5 Superclasses Clínicas (Ontologia SCP-ECG):
-1. `NORM`: Eletrocardiograma dentro dos limites normais.
-2. `MI`: Infarto do Miocárdio (agudo, prévio ou indeterminado).
-3. `STTC`: Alterações de Repolarização Ventricular / Isquemia (Segmento ST e Onda T).
+#### 5 Superclasses Diagnósticas Canônicas (`diagnostic_superclass` — SCP-ECG):
+1. `NORM`: Eletrocardiograma dentro dos limites normais (sem patologia diagnóstica, arritmia não-sinusal ou `PACE`).
+2. `MI`: Infarto do Miocárdio / lesão isquêmica transmural ou subendocárdica.
+3. `STTC`: Alterações diagnósticas de Repolarização Ventricular / Isquemia (Segmento ST e Onda T).
 4. `CD`: Distúrbios de Condução Cardíaca e Bloqueios.
-5. `HYP`: Sobrecarga / Hipertrofia Ventricular ou Atrial.
+5. `HYP`: Hipertrofia Ventricular ou Sobrecarga Atrial.
 
-#### 25 Subclasses Específicas de Emergência:
-* **Arritmias e Ritmos**: `AFIB` (Fibrilação Atrial), `AFLT` (Flutter Atrial), `SR` (Ritmo Sinusal), `SBRAD` (Bradicardia Sinusal), `STACH` (Taquicardia Sinusal), `PVC` (Extrassístole Ventricular), `PAC` (Extrassístole Atrial).
-* **Infartos e Isquemias**: `AMI` (Infarto Anterior/Anterosseptal), `IMI` (Infarto Inferior), `LMI` (Infarto Lateral), `STEMI` (Infarto com Supradesnivelamento de ST), `STTC_ISCA` (Isquemia Anterior), `STTC_ISCI` (Isquemia Inferior), `STD` (Infradesnivelamento de ST), `STE` (Supradesnivelamento de ST inespecífico).
-* **Bloqueios e Condução**: `CLBBB` (Bloqueio Completo de Ramo Esquerdo), `CRBBB` (Bloqueio Completo de Ramo Direito), `IRBBB` (Bloqueio Incompleto de Ramo Direito), `LAFB` (Bloqueio Divisional Anterossuperior Esquerdo), `1AVB` (BAV 1º Grau), `2AVB` (BAV 2º Grau), `3AVB` (BAV Total/3º Grau), `IVCD` (Atraso Inespecífico de Condução Intraventricular).
-* **Hipertrofias**: `LVH` (Sobrecarga Ventricular Esquerda), `RVH` (Sobrecarga Ventricular Direita).
+#### 27 Subclasses por Eixo Ontológico (100% cobertas no MIMIC-IV-ECG e PTB-XL):
+* **Ritmos e Dispositivos (`rhythm_device` — 9 classes)**: `AFIB` (Fibrilação Atrial), `AFLT` (Flutter Atrial), `SR` (Ritmo Sinusal — propagado por `SBRAD`/`STACH`/`SARRH`), `SBRAD` (Bradicardia Sinusal), `STACH` (Taquicardia Sinusal), `PVC` (Extrassístole Ventricular), `PAC` (Extrassístole Atrial), `PACE` (Marca-passo Artificial) e `SVT` (Taquicardia Supraventricular).
+* **Infarto / Lesão por Território (`diagnostic_subclass` → `MI` — 3 classes)**: `AMI` (Anterior/Anterosseptal/Anterolateral), `IMI` (Inferior/Inferolateral/Inferoposterior) e `LMI` (Lateral).
+* **Condução (`diagnostic_subclass` → `CD` — 7 classes)**: `CLBBB` (BRE completo), `CRBBB` (BRD completo), `IRBBB` (BRD incompleto), `LAFB` (Bloqueio Divisional Anterossuperior Esquerdo), `1AVB` (BAV 1º Grau), `HAVB` (Bloqueio AV de Alto Grau — 2º e 3º graus consolidados) e `IVCD` (Atraso Inespecífico de Condução Intraventricular).
+* **Hipertrofias e Sobrecargas (`diagnostic_subclass` → `HYP` — 3 classes)**: `LVH` (Hipertrofia Ventricular Esquerda), `RVH` (Hipertrofia Ventricular Direita) e `LAE` (Sobrecarga/Aumento Atrial Esquerdo).
+* **Repolarização / Isquemia (`diagnostic_subclass` → `STTC` — 3 classes)**: `STTC_ISCA` (Isquemia Anterior), `STTC_ISCI` (Isquemia Inferior) e `LNGQT` (Intervalo QT/QTc Prolongado).
+* **Eixo de Forma (`form` — 2 classes, sem propagação para superclasses)**: `STD` (Infradesnivelamento de ST) e `LVOLT` (Baixa Voltagem de QRS).
 
-### Regras de Ponderação e Propagação Hierárquica:
-1. **Confiança e Incerteza Clínica (`weights`)**:
-   * Termos diagnósticos definitivos recebem peso $1,0$.
-   * Termos com incerteza no laudo médico (ex.: *"possível infarto"*, *"não se pode descartar isquemia"*, *"sugere sobrecarga"*) recebem peso $0,5$, permitindo aprendizado atenuado pela função de custo ponderada.
-2. **Propagação Hierárquica Automática**:
-   * Se qualquer classe de infarto for positiva (`AMI`, `IMI`, `LMI`, `STEMI`), a superclasse `MI` é automaticamente ativada como $1$.
-   * Se qualquer bloqueio de condução for positivo (`CLBBB`, `CRBBB`, etc.), a superclasse `CD` é ativada.
-   * Se houver hipertrofia (`LVH`, `RVH`), a superclasse `HYP` é ativada.
+### Regras de Ponderação, Máscaras e Propagação Hierárquica:
+1. **Confiança, Incerteza e Máscaras (`weights`)**:
+   * **`1.0` (Certeza clínica)**: termos diagnósticos definitivos no MIMIC ou `likelihood >= 80` (e `0.0` em ritmo/forma) no PTB-XL.
+   * **`0.5` (Incerteza)**: termos com modificadores de dúvida (*"possible"*, *"probable"*, *"consider"*, *"cannot rule out"*, *"borderline"*) ou `0 < likelihood < 80` no PTB-XL — atenuados na loss e ignorados na avaliação padrão-ouro `U-Ignore` (`certain_macro_*`).
+   * **`0.0` (Máscara contextual)**: zera a contribuição na loss e exclui da avaliação em casos como `"pacemaker ... no further analysis"` (mantendo `PACE=1` e `NORM=0`) ou `NORM` em `"borderline ecg"` sem patologia.
+2. **Propagação Hierárquica Monotônica (`max`)**:
+   * Filhos propagam para o pai (`AMI`/`IMI`/`LMI` → `MI`, condução → `CD`, `LVH`/`RVH`/`LAE` → `HYP`, `STTC_ISCA`/`STTC_ISCI`/`LNGQT` → `STTC`, `SBRAD`/`STACH` → `SR`) sem nunca rebaixar um pai já confirmado com `weight = 1.0`.
 3. **Exclusão Mútua de Normalidade**:
-   * Se qualquer patologia for confirmada ativa, o rótulo `NORM` é forçado para $0$.
+   * Se qualquer patologia diagnóstica, arritmia não-sinusal ou `PACE` estiver ativa, `NORM` é forçado para `0` com peso `1.0`.
 4. **Exames Sem Diagnóstico Alvo (`is_supervised_target = False`)**:
-   * Exames com laudos inespecíficos ou puramente técnicos que não mencionam nem normalidade nem patologias alvo são preservados no banco com `is_supervised_target = False`, evitando ruído no treino supervisionado.
+   * Exames puramente técnicos/inconclusivos (5.408 exames — 0,66% do banco) permanecem no DuckDB para auditoria, mas são excluídos do treino supervisionado.
+
+### Base Científica (Ontologia v4):
+* **PTB-XL / PTB-XL+**:
+  * Wagner et al. (2020) — *PTB-XL, a large publicly available electrocardiography dataset* (*Scientific Data*, 7, 154).
+  * Strodthoff et al. (2021) — *Deep Learning for ECG Analysis: Benchmarks and Insights from PTB-XL* (*IEEE JBHI*, 25(5), pp. 1519–1528).
+  * Strodthoff et al. (2023) — *PTB-XL+, a comprehensive electrocardiographic feature dataset* (*Scientific Data*, 10, 279).
+* **PhysioNet / CinC SNOMED-CT**:
+  * Perez Alday et al. (2020/2021) — *Classification of 12-lead ECGs: The PhysioNet/Computing in Cardiology Challenge 2020* (*Physiological Measurement*, 41(12), 124003).
+  * Reyna et al. (2022) — *Issues in the automated classification of multilead ECGs using heterogeneous labels and populations* (*Physiological Measurement*, 43(8), 084001).
+* **Diretriz AHA/ACCF/HRS Parte II e CheXpert**:
+  * Mason et al. (2007) — *Recommendations for the Standardization and Interpretation of the Electrocardiogram: Part II: The Electrocardiography Diagnostic Statement List* (*Circulation*, 115(10), pp. 1306–1324).
+  * Irvin et al. (2019) — *CheXpert: A Large Chest Radiograph Dataset with Uncertainty Labels and Expert Comparison* (*AAAI*, 33(01), pp. 590–597).
 
 ---
 
@@ -191,7 +204,7 @@ Na prática clínica cardiológica, um único eletrocardiograma quase nunca apre
 
 A regra mais crítica de integridade científica em aprendizado profundo médico é a **prevenção de Data Leakage**.
 
-* **Módulo responsável**: [`src/data/split.py`](file:///home/yuri-monteiro/Documentos/projetos/cadiopredict20/server/src/data/split.py)
+* **Módulo responsável**: [`src/data/split.py`](../../src/data/split.py)
 * **Decisão documentada**: [decisoes_selecao_particionamento.md](decisoes_selecao_particionamento.md)
 
 ### Por que o Particionamento é no Nível do Paciente?
@@ -211,7 +224,7 @@ Se os exames fossem particionados aleatoriamente, exames do mesmo paciente estar
 
 O treinamento de redes neurais profundas em biossinais exige uma taxa de transferência de dados contínua e massiva.
 
-* **Módulo responsável**: [`src/data/exporter_h5.py`](file:///home/yuri-monteiro/Documentos/projetos/cadiopredict20/server/src/data/exporter_h5.py)
+* **Módulo responsável**: [`src/data/exporter_h5.py`](../../src/data/exporter_h5.py)
 * **Decisão documentada**: [decisoes_armazenamento_hdf5_arquivos.md](decisoes_armazenamento_hdf5_arquivos.md) e [wfdb_vs_hdf5_papeis.md](wfdb_vs_hdf5_papeis.md)
 
 ### Por que não utilizar arquivos `.npy` individuais?
@@ -225,8 +238,8 @@ O exporter multiprocesso gera três arquivos em `data/processed/`:
 
 Dentro de cada contêiner HDF5, os seguintes *datasets* residem de forma sincronizada pelo mesmo índice inteiro:
 * `signals`: Tensor de dimensões $(N, 5000, 12)$ em **`float16`** por padrão (`chunks=(1, 5000, 12)`, sem compressão, **~89 GiB** totais com SNR de 73,7 dB), com suporte opcional a **`int16` escalado (1 µV) + `lzf` + `shuffle`** (**~57 GiB** totais) ou `float32`.
-* `labels`: Matriz binária $(N, 30)$ do tipo `float32`.
-* `weights`: Matriz de confiança clínica $(N, 30)$ do tipo `float32`.
+* `labels`: Matriz binária $(N, 32)$ do tipo `float32`.
+* `weights`: Matriz de confiança clínica $(N, 32)$ do tipo `float32`.
 * `ecg_uids`: Vetor de identificadores únicos $(N)$ em strings ASCII codificadas.
 * **Metadados de cabeçalho (`attrs`)**: `pos_weights`, `target_classes` e `signal_scale` (`1.0` para `float16`/`float32`; `1000.0` para `int16`).
 
@@ -240,9 +253,9 @@ Dentro de cada contêiner HDF5, os seguintes *datasets* residem de forma sincron
 
 ## 🧠 8. Integração com Deep Learning e PyTorch DataLoader
 
-Para conectar os contêineres HDF5 às arquiteturas de aprendizado profundo (ResNet-1D, CNNs, Transformers e Mamba), o projeto implementa uma classe `Dataset` nativa do PyTorch com suporte seguro a leitura concorrente em múltiplos *workers*.
+Para conectar os contêineres HDF5 às arquiteturas de aprendizado profundo (**ECGMLP**, **ECGResNet1D**, **ECGMamba1D** e **ECGHybridResNetMambaMLP**), o projeto implementa uma classe `Dataset` nativa do PyTorch com suporte seguro a leitura concorrente em múltiplos *workers*.
 
-* **Módulo responsável**: [`src/data/dataset.py`](file:///home/yuri-monteiro/Documentos/projetos/cadiopredict20/server/src/data/dataset.py)
+* **Módulo responsável**: [`src/data/dataset.py`](../../src/data/dataset.py)
 
 ### Características do `CardioECGDataset`:
 * **Abertura Sob Demanda (*Lazy Initialization*)**: Evita travamentos de *fork* e conflitos de *file descriptor* quando o PyTorch utiliza múltiplos processos de leitura (`num_workers > 0`).
@@ -253,8 +266,8 @@ Para conectar os contêineres HDF5 às arquiteturas de aprendizado profundo (Res
 * **Balanceamento Automático (`dataset.pos_weights`)**: Fornece o vetor de pesos positivos pré-calculado no contêiner HDF5 para parametrização direta de `torch.nn.BCEWithLogitsLoss(pos_weight=...)`.
 * **Retorno Padrão por Amostra**:
   * `signal_tensor`: `torch.Tensor` float32 de formato `(12, 5000)`.
-  * `label_tensor`: `torch.Tensor` float32 de formato `(30,)`.
-  * `weight_tensor`: `torch.Tensor` float32 de formato `(30,)` (pesos de confiança e incerteza clínica).
+  * `label_tensor`: `torch.Tensor` float32 de formato `(32,)`.
+  * `weight_tensor`: `torch.Tensor` float32 de formato `(32,)` (pesos de confiança e máscara clínica).
 
 ---
 
@@ -297,9 +310,9 @@ uv run python src/data/exporter_h5.py --split all --dtype float32
 ```
 
 ### 5. Execução dos Testes Automatizados
-Valida todo o pipeline com a suíte de testes unitários e de integração:
+Valida todo o pipeline, modelos e suíte XAI com os testes unitários e de integração:
 ```bash
-uv run pytest tests/
+uv run python -m unittest discover -s tests -p "test_*.py"
 ```
 
 ### 6. Protocolo Obrigatório de Validação e Qualidade de Código
