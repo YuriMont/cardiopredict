@@ -2,7 +2,7 @@
 
 **Data:** 2026-12-20  
 **Status:** Aprovado e Implementado  
-**Escopo:** Projeto (`src/core/constants.py`, `src/processing/ontology.py`, `src/data/labels.py`, `src/models/evaluation.py`, `tests/test_data_pipeline.py`, `tests/test_xai.py`, documentação em `docs/obsidian/` e reconstrução de `ecg_processed_labels` no DuckDB)
+**Escopo:** Projeto (`src/core/constants.py`, `src/processing/ontology/`, `src/data/labels.py`, `src/models/evaluation/`, `tests/test_data_pipeline.py`, `tests/test_xai.py`, documentação em `docs/obsidian/` e reconstrução de `ecg_processed_labels` no DuckDB)
 
 ---
 
@@ -20,7 +20,7 @@ A **Ontologia v4** consolida princípios de seis publicações de referência:
 1. **Strodthoff et al. (2023), *PTB-XL+, a comprehensive electrocardiographic feature dataset*, *Nature Scientific Data***: referencia o mapeamento conjunto de **SCP-ECG** (PTB-XL) e **GE Marquette 12SL** (motor do `machine_measurements.csv` do MIMIC-IV-ECG) para **SNOMED-CT**, com propagação hierárquica ascendente e tuplas de certeza/incerteza.
 2. **Wagner et al. (2020), *PTB-XL*, *Scientific Data* & Strodthoff et al. (2021), *Deep Learning for ECG Analysis*, *IEEE JBHI* 25(5)**: estabelecem a separação estrita dos eixos **Diagnostic** (5 superclasses / subclasses), **Form** e **Rhythm**, evitando contaminação de superclasses diagnósticas por códigos puramente morfológicos.
 3. **Perez Alday et al. (2020/2021) & Reyna et al. (2022), *PhysioNet/CinC Challenges 2020–2021*, *Physiological Measurement***: fundamentam o núcleo harmonizado em SNOMED-CT com exigência de cobertura entre hospitais heterogêneos, fusão de conceitos equivalentes/raros e inclusão de achados morfológicos relevantes como **Low QRS Voltage (`LVOLT`, SNOMED `251146004`)**.
-4. **Mason et al. (2007), *AHA/ACCF/HRS Recommendations for the Standardization and Interpretation of the Electrocardiogram, Part II*, *Circulation* 115:1306–1324**: formaliza a distinção entre declarações diagnósticas primárias, secundárias/descritivas e modificadores de incerteza (*possible*, *probable*, *consider*).
+4. **Mason et al. (2007), *AHA/ACCF/HRS Recommendations for the Standardization and Interpretation of the Electrocardiogram, Part II*, *Circulation* 115:1325–1332**: formaliza a distinção entre declarações diagnósticas primárias, secundárias/descritivas e modificadores de incerteza (*possible*, *probable*, *consider*).
 5. **Irvin et al. (2019), *CheXpert*, *AAAI***: embasa a política `U-Ignore` na avaliação padrão-ouro — mantendo exemplos incertos (`weight=0.5`) atenuados no treino, mas reportando métricas estritamente sobre rótulos categóricos (`weight == 1.0`) em paralelo às métricas globais.
 
 ---
@@ -32,7 +32,7 @@ A **Ontologia v4** consolida princípios de seis publicações de referência:
 * Padronizar **32 classes** (5 superclasses diagnósticas + 27 subclasses em 3 eixos: `diagnostic`, `rhythm_device`, `form`) com metadados estruturados (`CLASS_METADATA`) contendo **código SNOMED-CT**, códigos SCP-ECG equivalentes e eixo ontológico. *(Nota de aritmética: partindo das 33 classes da v3, removemos 4 — `STEMI`, `STE`, `2AVB`, `3AVB` — e adicionamos 3 — `HAVB`, `LAE`, `LVOLT` — totalizando **32 classes**.)*
 * Preservar índices `0..14` de `TARGET_CLASSES` (`NORM..LMI`), mantendo `IMI` no índice `13` e minimizando quebras em testes e scripts de XAI.
 * Alinhar semanticamente lesão miocárdica / infarto agudo no MIMIC (`consider acute st elevation mi`, `st elevation, consider <wall> injury/acute infarct`) às classes `MI` / `AMI` / `IMI` / `LMI`, espelhando `INJ*` do PTB-XL.
-* Corrigir todos os 6 furos léxicos auditados em `src/processing/ontology.py` e tornar `_ensure_matching_schema` em `src/data/labels.py` sensível tanto a colunas adicionadas quanto removidas.
+* Corrigir todos os 6 furos léxicos auditados em `src/processing/ontology/` e tornar `_ensure_matching_schema` em `src/data/labels.py` sensível tanto a colunas adicionadas quanto removidas.
 * Estender `src/models/evaluation.py` com estratificação de certeza (*CheXpert `U-Ignore`*): reportar `certain_macro_*` / `certain_reliable_macro_*` (`weight >= 1.0`) ao lado das métricas globais (`weight > 0.0`), além de `certain_positives`, `uncertain_ratio` e `snomed_ct` por classe.
 * Reconstruir `ecg_processed_labels` no DuckDB (`821.833` exames) e auditar as distribuições finais MIMIC vs. PTB-XL.
 
@@ -96,7 +96,7 @@ A **Ontologia v4** consolida princípios de seis publicações de referência:
 | 30 | `PACE` | `rhythm_device` | — | `PACE` | `10370003` | Ritmo de marcapasso artificial |
 | 31 | `SVT` | `rhythm_device` | — | `SVTAC`, `PSVT` | `426761007` | Taquicardia supraventricular / atrial |
 
-### 4.2. Alterações nas Regras Léxicas do MIMIC ([ontology.py](file:///home/yuri-monteiro/Documentos/projetos/cadiopredict20/server/src/processing/ontology.py))
+### 4.2. Alterações nas Regras Léxicas do MIMIC ([rules_mimic.py](file:///home/yuri-monteiro/Documentos/projetos/cadiopredict20/server/src/processing/ontology/rules_mimic.py))
 1. **Remoção de `STEMI` e `STE` + simetria de lesão aguda (`INJ*`):**
    * `st elevation myocardial infarction`, `stemi`, `acute st elevation mi`, `extensive st elevation, consider acute infarct` → ativam `MI` (sem ativar `STE`/`STEMI`; exclui pericardite e repolarização precoce).
    * Frases territoriais com supradesnivelamento + `acute/recent infarct` ou `injury` (ex.: `inferior st elevation, consider acute infarct`, `st elevation, consider inferior injury`, `anteroseptal st elevation, consider acute infarct`, `lateral st elevation - cannot rule out myocardial injury`) → ativam o território correspondente (`AMI`, `IMI`, `LMI`) + `MI`, espelhando exatamente `INJAS`/`INJAL`/`INJIN`/`INJIL`/`INJLA` do PTB-XL.

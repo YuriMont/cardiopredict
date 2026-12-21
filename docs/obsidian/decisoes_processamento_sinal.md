@@ -15,21 +15,21 @@ Este documento explica as decisões tomadas na engenharia de sinal e filtragem d
 - Não são pacientes ou exames novos, mas sim **versões subamostradas do mesmo evento clínico**.
 - Se ambas as pastas fossem importadas, os 21.837 exames seriam duplicados, causando redundância e enviesando o treino.
 - Portanto, o banco DuckDB vincula compulsoriamente os arquivos de 500 Hz (`filename_hr`), padronizando com a frequência nativa do MIMIC-IV-ECG (500 Hz).
-- Caso dados externos ou versões de 100 Hz sejam fornecidos pontualmente, a função `resample_ecg_signal` reamostra dinamicamente via Fourier para 500 Hz.
+- Caso dados externos ou versões de 100 Hz sejam fornecidos pontualmente, a função `resample_ecg_signal` reamostra dinamicamente via filtragem polifásica (`scipy.signal.resample_poly`) para 500 Hz, preservando rigorosamente a frequência cardíaca real.
 
 ---
 
-## 2. A Escolha do Filtro Passa-Faixa: 0,5 Hz a 45 Hz
+## 2. A Escolha da Banda Diagnóstica: 0,5 Hz a 75 Hz (AHA/ACCF/HRS Parte I)
 
 Um sinal de ECG bruto captado na pele do paciente vem contaminado por múltiplos ruídos do ambiente hospitalar:
 
-### 2.1. O Corte Inferior em 0,5 Hz (Filtro Passa-Alta)
+### 2.1. O Corte Inferior em 0,5 Hz (Passa-Alta Butterworth de 2ª Ordem)
 - **O que elimina:** A oscilação lenta da linha de base (*baseline wander*), causada pelos movimentos respiratórios do tórax do paciente e transpiração na pele.
-- **Por que não cortar acima de 0,5 Hz (ex.: 1,0 Hz ou 2,0 Hz):** O segmento ST — elemento crucial para diagnosticar Infarto Agudo do Miocárdio — possui energia em frequências muito baixas (em torno de 0,1 a 0,5 Hz). Um filtro agressivo demais distorceria a altura do segmento ST, criando "falsos infartos" ou apagando supradesnivelamentos reais. 0,5 Hz é o equilíbrio ideal entre estabilidade de linha de base e preservação isquêmica.
+- **Por que 0,5 Hz em ordem 2 (e não ordem 4 ou corte > 1,0 Hz):** Conforme a diretriz **AHA/ACCF/HRS Parte I** (*Kligfield et al., 2007*), o segmento ST — elemento crucial para diagnosticar Infarto Agudo do Miocárdio e isquemia (`MI` / `STTC` / `STD`) — concentra energia em baixas frequências. O corte suave em `0,5 Hz` (ordem 2 em fase zero `sosfiltfilt`) estabiliza a linha de base sem criar deformações artificiais no ponto J.
 
-### 2.2. O Corte Superior em 45 Hz (Filtro Passa-Baixa)
-- **O que elimina:** O ruído eletromiográfico (EMG), gerado pela contração dos músculos esqueléticos (tremores do paciente por frio, dor ou ansiedade).
-- **Por que 45 Hz:** A atividade elétrica do músculo esquelético se concentra predominantemente acima de 40–50 Hz. Cortar em 45 Hz "limpa" a espessura do traçado sem apagar a ponta afiada das ondas R do coração.
+### 2.2. O Corte Superior em 75 Hz (Passa-Baixa Butterworth Diagnóstico de 4ª Ordem)
+- **O que elimina:** O ruído eletromiográfico (EMG) de alta frequência, gerado pela contração muscular esquelética (tremores por frio, dor ou ansiedade).
+- **Por que 75 Hz (em vez de 40–45 Hz de monitorização):** A diretriz **AHA/ACCF/HRS Parte I** (*Kligfield et al., 2007*) distingue filtros de monitorização (≤ 40 Hz, que arredondam picos R e apagam entalhes finos de bloqueios de ramo) de filtros diagnósticos. Cortar em **75 Hz** preserva a crista aguda das ondas R, a transição do ponto J e entalhes de condução (`CLBBB`, `CRBBB`, `IVCD`) enquanto atenua ruído muscular acima de 75 Hz — e torna o filtro Notch duplo (`50/60 Hz`, dentro da banda passante) indispensável.
 
 ---
 
@@ -71,8 +71,8 @@ Filtros recursivos tradicionais (IIR) provocam distorções de fase dependentes 
   $$\theta_{\text{total}}(\omega) = \theta(\omega) - \theta(\omega) = 0$$
 - O cancelamento matemático exato do atraso de fase preserva a geometria, a amplitude e a sincronia milimétrica de todas as 12 derivações.
 
-#### 4. Ação Conjunta com o Passa-Faixa Butterworth (0,5 a 45 Hz)
-O filtro passa-baixa de 45 Hz e o filtro Notch duplo trabalham em sinergia complementar: o passa-baixa atenua a maior parte da energia de alta frequência acima de 45 Hz, enquanto o Notch duplo elimina qualquer resíduo pontual de altíssima energia exatamente em 50 Hz e 60 Hz que pudesse passar pela faixa de transição do filtro Butterworth.
+#### 4. Ação Conjunta com a Banda Diagnóstica Butterworth (0,5 a 75 Hz)
+Como a banda diagnóstica se estende até **75 Hz**, tanto **50 Hz** (Europa) quanto **60 Hz** (Américas) caem diretamente **dentro** da faixa passante. O filtro Notch duplo (`Q = 30`) remove cirurgicamente essas duas raias estreitas sem comprometer os harmônicos vizinhos do complexo QRS, enquanto o passa-baixa de 75 Hz atenua o ruído muscular de alta frequência acima dessa banda.
 
 ---
 
@@ -93,18 +93,18 @@ O filtro passa-baixa de 45 Hz e o filtro Notch duplo trabalham em sinergia compl
 
 ---
 
-## 6. Reamostragem Fisiológica Dinâmica (Resampling via Fourier)
+## 6. Reamostragem Fisiológica Dinâmica (Filtragem Polifásica `resample_poly`)
 
 ### 6.1. O Problema das Taxas Heterogêneas entre Bancos de Dados
 - Na literatura biomédica, exames de ECG são arquivados em taxas de amostragem distintas: o **PTB-XL** disponibiliza versões em $100\text{ Hz}$ e $500\text{ Hz}$, monitores de UTI costumam operar a $250\text{ Hz}$, e eletrocardiógrafos de alta resolução a $1.000\text{ Hz}$.
-- **O risco do preenchimento ingênuo (*Zero-Padding* e Truncamento):**
-  - Se um sinal de $100\text{ Hz}$ (1.000 amostras em 10 segundos) for completado com zeros para atingir 5.000 pontos, são injetados **8 segundos de linha reta (assistolia artificial)**, destruindo a frequência cardíaca média e a coerência rítmica.
-  - Se um sinal de $1.000\text{ Hz}$ (10.000 amostras) for apenas truncado em 5.000 amostras, o modelo receberá apenas **os primeiros 5 segundos** do exame, descartando metade da observação clínica.
+- **O risco do preenchimento ingênuo (*Zero-Padding*) e do esticamento temporal:**
+  - Se um sinal de $100\text{ Hz}$ (1.000 amostras em 10 segundos) for completado com zeros para atingir 5.000 pontos, são injetados **8 segundos de linha reta (assistolia artificial)**.
+  - Se um sinal de $500\text{ Hz}$ com apenas 5 segundos (2.500 amostras) for forçado via FFT (`scipy.signal.resample`) para 5.000 amostras, o eixo temporal é esticado em $2\times$, **cortando a frequência cardíaca pela metade**.
 
-### 6.2. A Decisão da Reamostragem Dinâmica
-- O pipeline detecta `orig_fs` no cabeçalho do exame e executa `resample_ecg_signal` (baseado em interpolação trigonométrica de Fourier via `scipy.signal.resample`).
-- Isso mapeia de forma contínua e suave o sinal para **exatamente 5.000 pontos a 500 Hz**, preservando a integral de energia e as relações temporais entre os complexos $P\text{-}QRS\text{-}T$ independentemente da frequência original do hardware.
-- A reamostragem é executada **antes** da filtragem digital, garantindo que o filtro Notch de 50/60 Hz e o passa-baixa de 45 Hz operem sempre dentro da zona segura de Nyquist ($f_{\text{Nyquist}} = 250\text{ Hz}$).
+### 6.2. A Decisão da Reamostragem Polifásica
+- O pipeline detecta `orig_fs` no cabeçalho do exame e executa `resample_ecg_signal` usando **`scipy.signal.resample_poly`** pela razão exata `Fraction(target_fs / orig_fs)` (com filtro FIR anti-aliasing e `padtype="line"`, evitando *Gibbs ringing* global da FFT nas bordas).
+- Após padronizar a taxa para **500 Hz**, qualquer diferença de duração frente a 10 s (5.000 amostras) é ajustada por recorte central ou preenchimento de borda sem alterar a frequência cardíaca real.
+- A reamostragem é executada **antes** da filtragem digital, garantindo que o filtro Notch de 50/60 Hz e o passa-baixa de 75 Hz operem sempre dentro da zona segura de Nyquist ($f_{\text{Nyquist}} = 250\text{ Hz}$).
 
 ---
 
@@ -157,10 +157,23 @@ Para processar e exportar quase 800 mil exames de ECG em minutos (em vez de hora
    - A leitura direta do `.hea` e do `.dat` via `np.fromfile` reduz o tempo de carregamento de **`7,04 ms` → `0,53 ms/exame` (~13x mais rápido)**, com **fallback automático para `wfdb.rdrecord`** em qualquer formato atípico e diferença numérica máxima validada de **`2,38e-07 mV`**.
 2. **Cache de Coeficientes de Filtros SOS (`@lru_cache`) e Estabilidade Numérica:**
    - Os coeficientes de `butter()` (passa-alta e passa-baixa) e `iirnotch()` + `tf2sos()` (50 Hz e 60 Hz) dependem apenas da frequência de amostragem e são cacheados em memória (`_get_highpass_sos`, `_get_notch_sos`, `_get_lowpass_sos`).
-   - Os 4 estágios `sosfiltfilt` são mantidos **separados** (e não concatenados em um único SOS) para evitar instabilidade numérica de inicialização nas bordas devido ao polo próximo de $z=1$ do passa-alta de 0,5 Hz.
+   - Os 4 estágios `sosfiltfilt` são mantidos **separados** (e não concatenados em um único SOS) para evitar instabilidade numérica de inicialização nas bordas (*Gustafsson, 1996*), tanto pelo polo próximo de $z=1$ do passa-alta de 0,5 Hz quanto pelos polos de alto fator de qualidade ($Q=30$) dos filtros Notch de 50/60 Hz.
 3. **Caminho Rápido de Validação e Sem Alocações Intermediárias:**
-   - `interpolate_missing_and_validate` utiliza um fast-path vetorizado (`np.isfinite(signal).all()`) para os >99% de exames íntegros, evitando cópias e loops por derivação.
-   - Na exportação em lote (`return_intermediates=False`), evita-se alocar o dicionário de diagnóstico e conversões intermediárias redundantes para `float32`.
+   - `standardize_amplitude_units_to_mv` evita cópias de RAM quando todas as 12 derivações já chegam em `"mV"` e `float32`.
+   - `interpolate_missing_and_validate` utiliza fast-path vetorizado (`np.isfinite(signal).all()`) com `np.std(..., dtype=np.float64)` contra imprecisão sob grande offset DC.
+   - A validação de amplitude aberrante (`> 15 mV`) e flatline residual é executada **após** o filtro passa-alta de `0,5 Hz`, evitando ceifar picos R reais somados a offset DC de eletrodo.
 4. **Multiprocessamento Persistente Produtor-Consumidor (`ProcessPoolExecutor`):**
    - Substitui `ThreadPoolExecutor` (limitado pelo GIL do Python) por um pool persistente de processos (`CPUs - 2` workers, com `OMP/OPENBLAS_NUM_THREADS=1` para evitar contenção de threads BLAS), processando blocos de 64 exames em paralelo enquanto o processo principal grava lotes consolidados de 2.048 exames no HDF5.
    - Em conjunto com a remoção da compressão `lzf` no padrão `float16` e atualização final via **bulk `UPDATE ... FROM`** no DuckDB (~1–2s), o throughput saltou de **~81 exames/s** para **~876 exames/s (>10x mais rápido)**.
+
+---
+
+## 11. Referências Bibliográficas
+
+1. **Butterworth, S. (1930).** *On the Theory of Filter Amplifiers.* Experimental Wireless & the Wireless Engineer, 7, pp. 536–541.
+2. **Geirhos, R., Jacobsen, J.-H., Michaelis, C., Zemel, R., Brendel, W., Bethge, M., & Wichmann, F. A. (2020).** *Shortcut Learning in Deep Neural Networks.* Nature Machine Intelligence, 2(11), pp. 665–673.
+3. **Goldberger, A. L., Amaral, L. A. N., Glass, L., Hausdorff, J. M., Ivanov, P. C., Mark, R. G., Mietus, J. E., Moody, G. B., Peng, C.-K., & Stanley, H. E. (2000).** *PhysioBank, PhysioToolkit, and PhysioNet: Components of a New Research Resource for Complex Physiologic Signals.* Circulation, 101(23), e215–e220.
+4. **Gustafsson, F. (1996).** *Determining the initial states in forward-backward filtering.* IEEE Transactions on Signal Processing, 44(4), pp. 988–992.
+5. **IEC 60601-2-25 (2011).** *Medical electrical equipment — Part 2-25: Particular requirements for the basic safety and essential performance of electrocardiographs.* International Electrotechnical Commission.
+6. **Kligfield, P., Gettes, L. S., Bailey, J. J., et al. (2007).** *Recommendations for the Standardization and Interpretation of the Electrocardiogram: Part I: The Electrocardiogram and Its Technology.* Circulation, 115(10), pp. 1306–1324. DOI: `10.1161/CIRCULATIONAHA.106.180200`.
+7. **Levkov, C., Mihov, G., Ivanov, R., Daskalov, I., Christov, I., & Dotsinsky, I. (2005).** *Subtraction of 50 Hz interference from the electrocardiogram.* BioMedical Engineering OnLine, 4, 29.

@@ -47,8 +47,8 @@ Nosso módulo [`src/processing/signal.py`](../src/processing/signal.py) resolve 
 2. **Escala Física em Milivolts (mV)**:
    * *O problema*: Alguns aparelhos reportam em microvolts ($\mu\text{V}$), outros em milivolts ($mV$) e outros em números inteiros brutos do sensor.
    * *A solução*: Convertemos tudo para a unidade médica padrão ($mV$).
-3. **Filtro Passa-Faixa Butterworth (0.5 a 45 Hz)**:
-   * *O que faz*: Funciona como um filtro de frequência. Corta abaixo de $0.5\text{ Hz}$ (remove a oscilação lenta da respiração do paciente que faz o traçado "subir e descer") e corta acima de $45\text{ Hz}$ (remove tremores de músculos).
+3. **Filtros Butterworth Diagnósticos (0,5 Hz passa-alta e 75 Hz passa-baixa)**:
+   * *O que faz*: Corta abaixo de $0{,}5\text{ Hz}$ (remove a oscilação lenta da respiração sem distorcer o segmento ST) e corta acima de $75\text{ Hz}$ (atenua tremores musculares preservando a ponta aguda das ondas R e entalhes de bloqueio de ramo, conforme a diretriz AHA/ACCF/HRS Parte I).
 4. **Filtro Notch Duplo (50 Hz e 60 Hz)**:
    * *O que faz*: A rede elétrica na Europa vibra em 50 Hz e nas Américas em 60 Hz. Esse filtro elimina cirurgicamente o zumbido eletromagnético da tomada da parede sem distorcer o traçado cardíaco.
 5. **Detector de Eletrodo Desconectado (*Flatline*)**:
@@ -60,7 +60,7 @@ Nosso módulo [`src/processing/signal.py`](../src/processing/signal.py) resolve 
 
 Muitos projetos didáticos de Machine Learning fazem classificação simples ("Tem infarto ou Não tem"). Mas na medicina real isso é perigoso: um paciente idoso na emergência pode ter **Infarto Agudo** concomitante com **Fibrilação Atrial** e um **Bloqueio de Ramo**.
 
-Nosso módulo [`src/processing/ontology.py`](../src/processing/ontology.py) organiza o diagnóstico em duas camadas com **100% de cobertura bi-hospitalar** (MIMIC-IV-ECG e PTB-XL):
+Nosso módulo [`src/processing/ontology/`](../src/processing/ontology/) organiza o diagnóstico em duas camadas com **100% de cobertura bi-hospitalar** (MIMIC-IV-ECG e PTB-XL):
 
 * **5 Superclasses Clínicas (As grandes famílias)**:
   1. `NORM`: Exame normal.
@@ -90,7 +90,7 @@ Nosso módulo [`src/processing/ontology.py`](../src/processing/ontology.py) orga
   * Perez Alday et al. (2020/2021) — *Classification of 12-lead ECGs: The PhysioNet/Computing in Cardiology Challenge 2020* (*Physiological Measurement*, 41(12), 124003).
   * Reyna et al. (2022) — *Issues in the automated classification of multilead ECGs using heterogeneous labels and populations* (*Physiological Measurement*, 43(8), 084001).
 * **Diretriz AHA/ACCF/HRS Parte II e CheXpert**:
-  * Mason et al. (2007) — *Recommendations for the Standardization and Interpretation of the Electrocardiogram: Part II: The Electrocardiography Diagnostic Statement List* (*Circulation*, 115(10), pp. 1306–1324).
+  * Mason et al. (2007) — *Recommendations for the Standardization and Interpretation of the Electrocardiogram: Part II: The Electrocardiography Diagnostic Statement List* (*Circulation*, 115(10), pp. 1325–1332).
   * Irvin et al. (2019) — *CheXpert: A Large Chest Radiograph Dataset with Uncertainty Labels and Expert Comparison* (*AAAI*, 33(01), pp. 590–597).
 
 ---

@@ -8,7 +8,7 @@ Este diretório reúne as explicações aprofundadas, conceituais e acessíveis 
 
 ### 🚀 Visão Geral e Arquitetura da Esteira
 * 🫀 **[Pipeline de Processamento e Tratamento de Dados](pipeline_processamento_dados.md)**:
-  * Guia técnico e arquitetural unificado de ponta a ponta: ingestão das bases MIMIC-IV-ECG e PTB-XL, limpeza de códigos sentinela e limites AHA no DuckDB, filtragem digital de biossinais (0.5–45 Hz, notch 50/60 Hz, escala em mV), motor ontológico multilabel (**32 classes — Ontologia v4**), particionamento no nível do paciente (80/10/10), contêineres HDF5 e integração com PyTorch.
+  * Guia técnico e arquitetural unificado de ponta a ponta: ingestão das bases MIMIC-IV-ECG e PTB-XL, limpeza de códigos sentinela e limites AHA no DuckDB, filtragem digital de biossinais (0.5–75 Hz, notch 50/60 Hz, escala em mV), motor ontológico multilabel (**32 classes — Ontologia v4**), particionamento no nível do paciente (80/10/10), contêineres HDF5 e integração com PyTorch.
 * 🌐 **[Comparativo das Bases de Dados e Estratégia de Harmonização](comparativo_harmonizacao_bases_dados.md)**:
   * Análise aprofundada das disparidades entre MIMIC-IV-ECG (EUA) e PTB-XL (Alemanha): texto livre vs códigos SCP-ECG, redes 50 Hz vs 60 Hz, microvolts vs milivolts, resoluções de amostragem e a esteira de unificação física e ontológica.
 
@@ -38,6 +38,6 @@ Este diretório reúne as explicações aprofundadas, conceituais e acessíveis 
 * 📦 **[Por que WFDB e HDF5? O Papel de Cada Formato](wfdb_vs_hdf5_papeis.md)**:
   * A analogia da cozinha industrial: por que o WFDB é o ingrediente bruto da medicina e o HDF5 é a dose processada e compactada a vácuo para acelerar o treinamento das redes em 30 a 50 vezes.
 * 🔬 **[Decisões de Processamento e Filtragem Digital de Biossinais](decisoes_processamento_sinal.md)**:
-  * A física por trás da taxa de 500 Hz (Nyquist), a escolha da faixa 0,5–45 Hz (eliminação de respiração e tremor muscular), o filtro Notch duplo (50/60 Hz para redes europeia e americana) e a calibração física em mV.
+  * A física por trás da taxa de 500 Hz (Nyquist), a escolha da banda diagnóstica 0,5–75 Hz (eliminação de respiração e tremor muscular preservando QRS/ST), o filtro Notch duplo (50/60 Hz para redes europeia e americana) e a calibração física em mV.
 * 🎯 **[Decisões de Métricas Clínicas: Por que Acurácia é uma Armadilha](decisoes_metricas_clinicas.md)**:
   * O paradoxo do desbalanceamento de classes em emergências, o custo catastrófico do Falso Negativo contra o Falso Positivo e a priorização da Sensibilidade $\ge 95\%$, Macro AUROC $\ge 0,90$ e Macro AUPRC.

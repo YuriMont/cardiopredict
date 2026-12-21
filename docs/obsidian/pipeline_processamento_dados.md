@@ -33,8 +33,8 @@ flowchart TD
         WFDB_READ --> LEAD_ORDER["Reordenação Anatômica (12 Derivações)"]
         LEAD_ORDER --> SCALE_MV["Padronização de Ganho para mV"]
         SCALE_MV --> NAN_CHECK["Blindagem contra Não-Finitos (NaN/Inf <= 5%)"]
-        NAN_CHECK --> RESAMPLE["Reamostragem Dinâmica (Fourier -> 5000 amostras @ 500 Hz)"]
-        RESAMPLE --> FILTERS["Filtro Passa-Faixa (0.5–45 Hz Butterworth)\n+ Filtro Notch Duplo (50/60 Hz)"]
+        NAN_CHECK --> RESAMPLE["Reamostragem Polifásica (resample_poly -> 5000 amostras @ 500 Hz)"]
+        RESAMPLE --> FILTERS["Passa-Alta 0.5 Hz (ord. 2) + Notch Duplo (50/60 Hz)\n+ Passa-Baixa Diagnóstico 75 Hz (ord. 4)"]
         FILTERS --> QA_CHECK{"Controle de Qualidade:\nFlatline std < 0.1 uV?\nAmplitude > 15 mV?"}
         QA_CHECK -- "Inválido" --> REJECT["Descarte / Flag is_signal_valid=False"]
         QA_CHECK -- "Válido" --> CLEAN_SIGNAL["Tensor 1D Padronizado (5000, 12)"]
@@ -117,13 +117,16 @@ O sinal bruto do eletrocardiograma é sujeito a diversos ruídos: respiração d
 3. Tratamento de Amostras NaN    ──> Interpolação linear se <= 5% (250 amostras)
        │
        ▼
-4. Filtragem Passa-Faixa         ──> Butterworth 4ª ordem (0.5 Hz a 45 Hz) bidirecional
+4. Passa-Alta Diagnóstico        ──> Butterworth 2ª ordem (0.5 Hz) bidirecional (preserva ST)
        │
        ▼
 5. Filtro Notch Duplo            ──> Rejeita 50 Hz (Europa) e 60 Hz (EUA) com fator Q=30
        │
        ▼
-6. Checagem de Qualidade Fisiológica:
+6. Passa-Baixa Diagnóstico       ──> Butterworth 4ª ordem (75 Hz) bidirecional (AHA Parte I)
+       │
+       ▼
+7. Checagem Pós-Filtro de Qualidade Fisiológica:
    ├─ Desvio Padrão < 0.1 uV?     ──> Rejeita exame (eletrodo mudo / flatline)
    └─ Amplitude > 15 mV?          ──> Rejeita exame (saturação mecânica/artefato)
        │
@@ -137,10 +140,10 @@ O sinal bruto do eletrocardiograma é sujeito a diversos ruídos: respiração d
    Garante que todas as derivações estejam exatamente na escala física de **milivolts (mV)**, tratando discrepâncias entre sensores e bancos (ex.: sinais reportados em $\mu\text{V}$ multiplicados por $10^{-3}$).
 3. **Interpolação de NaNs**:
    Se a derivação apresentar até $5\%$ de valores ausentes (máximo de 250 amostras em 5.000), esses trechos são suavemente reconstruídos por interpolação linear (`np.interp`). Se exceder $5\%$, o exame é descartado.
-4. **Filtro Passa-Faixa Butterworth (0.5 Hz a 45 Hz)**:
-   * **Corte inferior (0.5 Hz)**: Remove a oscilação da linha de base gerada pelos movimentos respiratórios do paciente.
-   * **Corte superior (45 Hz)**: Atenua interferências musculares (EMG) e ruídos de alta frequência, mantendo intactos o complexo QRS e as ondas P e T.
-   * **Implementação bidirecional de fase zero (`sosfiltfilt`)**: Garante que os picos das ondas R e intervalos clínicos não sofram deslocamentos de fase temporais.
+4. **Filtros Butterworth Diagnósticos (0,5 Hz ordem 2 passa-alta e 75 Hz ordem 4 passa-baixa — Kligfield et al., 2007)**:
+   * **Corte inferior (0,5 Hz, ordem 2)**: Remove a oscilação da linha de base gerada pela respiração sem deformar o ponto J ou o segmento ST.
+   * **Corte superior (75 Hz, ordem 4)**: Atenua interferências musculares (EMG) preservando a crista aguda do complexo QRS e entalhes de bloqueio de condução (diretriz AHA/ACCF/HRS Parte I).
+   * **Implementação bidirecional de fase zero (`sosfiltfilt`, Gustafsson, 1996)**: Garante que os picos das ondas R e intervalos clínicos não sofram deslocamento temporal.
 5. **Filtro Notch Duplo (50 Hz / 60 Hz)**:
    Filtro rejeita-faixa IIR de alto fator de qualidade ($Q=30$) aplicado em 50 Hz e 60 Hz para eliminar a indução eletromagnética da rede elétrica sem alterar a morfologia diagnóstica.
 6. **Critérios de Rejeição de Sinal Ruim**:
@@ -153,7 +156,7 @@ O sinal bruto do eletrocardiograma é sujeito a diversos ruídos: respiração d
 
 Na prática clínica cardiológica, um único eletrocardiograma quase nunca apresenta uma única patologia isolada. Um paciente com infarto agudo pode apresentar concomitantemente fibrilação atrial e bloqueio de ramo esquerdo. Por essa razão, a modelagem é estritamente **Multilabel** (saídas com ativação `Sigmoid` e função de custo `BCEWithLogitsLoss` mascarada/ponderada).
 
-* **Módulo responsável**: [`src/processing/ontology.py`](../../src/processing/ontology.py)
+* **Módulo responsável**: [`src/processing/ontology/`](../../src/processing/ontology/)
 * **Geração relacional**: [`src/data/labels.py`](../../src/data/labels.py)
 * **Decisão documentada**: [decisoes_taxonomia_multilabel.md](decisoes_taxonomia_multilabel.md)
 
@@ -195,7 +198,7 @@ Na prática clínica cardiológica, um único eletrocardiograma quase nunca apre
   * Perez Alday et al. (2020/2021) — *Classification of 12-lead ECGs: The PhysioNet/Computing in Cardiology Challenge 2020* (*Physiological Measurement*, 41(12), 124003).
   * Reyna et al. (2022) — *Issues in the automated classification of multilead ECGs using heterogeneous labels and populations* (*Physiological Measurement*, 43(8), 084001).
 * **Diretriz AHA/ACCF/HRS Parte II e CheXpert**:
-  * Mason et al. (2007) — *Recommendations for the Standardization and Interpretation of the Electrocardiogram: Part II: The Electrocardiography Diagnostic Statement List* (*Circulation*, 115(10), pp. 1306–1324).
+  * Mason et al. (2007) — *Recommendations for the Standardization and Interpretation of the Electrocardiogram: Part II: The Electrocardiography Diagnostic Statement List* (*Circulation*, 115(10), pp. 1325–1332).
   * Irvin et al. (2019) — *CheXpert: A Large Chest Radiograph Dataset with Uncertainty Labels and Expert Comparison* (*AAAI*, 33(01), pp. 590–597).
 
 ---

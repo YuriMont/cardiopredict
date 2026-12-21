@@ -36,6 +36,6 @@ Este documento explica os critérios de descarte e tolerância para garantir a i
 
   - Mesmo em casos extremos de Hipertrofia Ventricular Esquerda severa (critérios de Sokolow-Lyon com ondas S gigantes em V1 e R gigantes em V5/V6), a amplitude do QRS raramente ultrapassa 5 a 6 mV.
 
-- **O que é > 15 mV:** Qualquer leitura que ultrapasse 15 mV — especialmente após a filtragem passa-faixa (0,5–45 Hz) já ter eliminado a oscilação da linha de base — é um artefato não biológico violento: choque estático, desconexão brusca de polo, disparo de bisturi elétrico ou eletrochoque.
+- **O que é > 15 mV:** Qualquer leitura que ultrapasse 15 mV — avaliada **após** o filtro passa-alta de `0,5 Hz` e passa-baixa de `75 Hz` já terem eliminado o offset DC e a oscilação da linha de base — é um artefato não biológico violento: choque estático, desconexão brusca de polo, disparo de bisturi elétrico ou eletrochoque.
 
 - **Impacto na Rede Neural:** Manter picos espúrios de 15 a 100 mV desestabiliza a normalização por lote (*batch normalization*) e causa explosão de gradientes (*gradient explosion*) durante o treinamento, degradando o aprendizado das características morfológicas reais.

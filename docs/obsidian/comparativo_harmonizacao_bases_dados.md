@@ -25,7 +25,7 @@ Este documento detalha as diferenças estruturais, clínicas, elétricas e biom�
 
 ### 2.1. Desafio 1: Laudos em Texto Livre vs Códigos Estruturados SCP-ECG
 * **O Problema**: Redes neurais supervisionadas exigem tensores binários homogêneos. O MIMIC contém laudos humanos com termos coloquiais (*"cannot rule out acute inferior infarction"*, *"borderline LVH"*), enquanto o PTB-XL adota códigos categóricos (`IMI`, `LVH`, `AFIB`).
-* **Tratamento Implementado ([`src/processing/ontology.py`](../../src/processing/ontology.py))**:
+* **Tratamento Implementado ([`src/processing/ontology/`](../../src/processing/ontology/))**:
   1. **Motor Léxico com Detecção de Incerteza (MIMIC)**: Mapeamento determinístico via regex que reconhece termos qualificadores de dúvida (`possible`, `probable`, `suggests`, `cannot rule out`). Quando a incerteza é detectada, o rótulo é ativado como $1$, mas seu peso de confiança é reduzido para $0,5$ no tensor de perda.
   2. **Motor Ontológico SCP-ECG (PTB-XL)**: Dicionário relacional que mapeia as declarações SCP para a taxonomia padrão.
   3. **Espaço Comum de 32 Classes Alvo (Ontologia v4 — PTB-XL+ / SNOMED-CT)**: Convergência 100% bi-hospitalar (`MASKED_CLASSES_BY_SOURCE = {}`) para 5 Superclasses diagnósticas (`NORM`, `MI`, `STTC`, `CD`, `HYP`) — alinhadas aos códigos `diagnostic=1` do PTB-XL — e 27 Subclasses (incluindo `PACE`, `LNGQT`, `SVT`, `HAVB`, `LAE`, e o eixo `form` `STD`/`LVOLT` sem propagação para superclasses), com códigos SNOMED-CT/SCP-ECG explícitos, propagação hierárquica monotônica e avaliação estratificada por certeza (`U-Ignore`, `weight == 1.0`).
@@ -37,7 +37,7 @@ Este documento detalha as diferenças estruturais, clínicas, elétricas e biom�
 * **Tratamento Implementado ([`src/processing/signal.py`](../../src/processing/signal.py))**:
   * **Filtro Notch Duplo Comutativo**: Aplicação em cascata de dois filtros rejeita-faixa IIR de alta seletividade ($Q=30$) centrados em $50\text{ Hz}$ ($\Delta f \approx 1,67\text{ Hz}$) e $60\text{ Hz}$ ($\Delta f \approx 2,0\text{ Hz}$).
   * **Fase Zero (`sosfiltfilt`)**: Filtragem bidirecional em Second-Order Sections (SOS) que anula qualquer distorção de fase, conservando rigorosamente a duração de $PR$, $QRS$ e $QT$.
-  * **Passa-Faixa Butterworth (0,5 a 45 Hz)**: Corta a oscilação da linha de base e ruídos musculares acima de 45 Hz, atuando em conjunto com o Notch duplo.
+  * **Banda Diagnóstica Butterworth (0,5 Hz ordem 2 passa-alta + 75 Hz ordem 4 passa-baixa — AHA/ACCF/HRS Parte I, Kligfield et al., 2007)**: Remove oscilação da linha de base sem deformar o segmento ST e atenua EMG preservando picos R e entalhes de condução, atuando em conjunto com o Notch duplo `50/60 Hz`.
 
 ---
 
@@ -61,7 +61,7 @@ Este documento detalha as diferenças estruturais, clínicas, elétricas e biom�
 * **O Problema**: O PTB-XL oferece versões a 100 Hz (`records100`) e 500 Hz (`records500`) dos mesmos exames. Utilizar 100 Hz achata o pico $R$, e importar ambas as versões duplicaria 100% dos exames.
 * **Tratamento Implementado ([`src/data/database.py`](../../src/data/database.py) e [`src/processing/signal.py`](../../src/processing/signal.py))**:
   * O catálogo mestre no DuckDB seleciona exclusivamente a pasta `records500/` (`filename_hr` a 500 Hz), ignorando a versão subamostrada e evitando duplicações redundantes.
-  * O pipeline incorpora a função `resample_ecg_signal`, que utiliza interpolação de Fourier para reamostrar dinamicamente para 5.000 pontos qualquer traçado futuro proveniente de fontes com frequências divergentes (ex.: 100 Hz ou 250 Hz).
+  * O pipeline incorpora a função `resample_ecg_signal`, que utiliza filtragem polifásica (`scipy.signal.resample_poly`) para reamostrar dinamicamente para 500 Hz / 5.000 pontos qualquer traçado futuro proveniente de fontes com frequências divergentes (ex.: 100 Hz ou 250 Hz) sem distorcer a frequência cardíaca.
 
 ---
 
@@ -112,6 +112,6 @@ Como ambas as bases foram divididas individualmente na proporção 80% / 10% / 1
   * **Perez Alday et al. (2020/2021)** — *Classification of 12-lead ECGs: The PhysioNet/Computing in Cardiology Challenge 2020* (*Physiological Measurement*, 41(12), 124003).
   * **Reyna et al. (2022)** — *Issues in the automated classification of multilead ECGs using heterogeneous labels and populations* (*Physiological Measurement*, 43(8), 084001).
 * **Diretriz AHA/ACCF/HRS Parte II e CheXpert**:
-  * **Mason et al. (2007)** — *Recommendations for the Standardization and Interpretation of the Electrocardiogram: Part II: The Electrocardiography Diagnostic Statement List* (*Circulation*, 115(10), pp. 1306–1324).
+  * **Mason et al. (2007)** — *Recommendations for the Standardization and Interpretation of the Electrocardiogram: Part II: The Electrocardiography Diagnostic Statement List* (*Circulation*, 115(10), pp. 1325–1332).
   * **Irvin et al. (2019)** — *CheXpert: A Large Chest Radiograph Dataset with Uncertainty Labels and Expert Comparison* (*AAAI*, 33(01), pp. 590–597).
 

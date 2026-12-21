@@ -42,11 +42,15 @@ from processing.ontology import (
     MIMIC_LEXICAL_RULES,
     NORM_EXCLUSION_CLASSES,
     PTBXL_SCP_TO_TARGETS,
+    extract_targets_for_record,
     map_exam_statements,
+    parse_mimic_statement,
 )
 from processing.signal import (
     interpolate_missing_and_validate,
+    preprocess_signal_array_for_cnn,
     resample_ecg_signal,
+    standardize_amplitude_units_to_mv,
 )
 
 
@@ -427,6 +431,53 @@ class TestDataPipeline(unittest.TestCase):
         self.assertEqual(labels["1AVB"], 1)
         self.assertEqual(labels["CD"], 1)
 
+    def test_ontology_single_source_of_truth_and_lru_cache(self) -> None:
+        """Valida derivação automática de HIERARCHY_PARENTS, cobertura SCP e cache LRU."""
+        # HIERARCHY_PARENTS deve refletir exatamente os vínculos pai -> filhos da Ontologia v4
+        expected_parents: dict[str, tuple[str, ...]] = {
+            "SR": ("SBRAD", "STACH"),
+            "MI": ("AMI", "IMI", "LMI"),
+            "CD": ("CLBBB", "CRBBB", "IRBBB", "LAFB", "1AVB", "HAVB", "IVCD"),
+            "HYP": ("LVH", "RVH", "LAE"),
+            "STTC": ("STTC_ISCA", "STTC_ISCI", "LNGQT"),
+        }
+        self.assertEqual(HIERARCHY_PARENTS, expected_parents)
+
+        # Todos os códigos SCP declarados em CLASS_METADATA devem existir em PTBXL_SCP_TO_TARGETS
+        declared_scp = {
+            code for meta in CLASS_METADATA.values() for code in meta.scp_codes
+        }
+        self.assertEqual(set(PTBXL_SCP_TO_TARGETS.keys()), declared_scp)
+
+        # Cache LRU de parsing MIMIC: determinístico, sem alvos duplicados e imutável
+        parse_mimic_statement.cache_clear()
+        p1 = parse_mimic_statement("possible anterior myocardial infarction")
+        p2 = parse_mimic_statement("possible anterior myocardial infarction")
+        self.assertIs(p1, p2)
+        self.assertEqual(p1.targets, ("AMI", "MI"))
+        self.assertEqual(len(p1.targets), len(set(p1.targets)))
+        self.assertEqual(p1.weight, 0.5)
+        self.assertGreaterEqual(parse_mimic_statement.cache_info().hits, 1)
+
+        # `extract_targets_for_record` aceita string `;` e numpy.ndarray 1D (DuckDB list())
+        lbl_str, wgt_str = extract_targets_for_record(
+            "Sinus Rhythm; Possible Anterior Infarct", "mimic"
+        )
+        lbl_arr, wgt_arr = extract_targets_for_record(
+            np.array(["SINUS RHYTHM", "POSSIBLE ANTERIOR INFARCT"], dtype=object),
+            "mimic",
+        )
+        self.assertEqual(lbl_str, lbl_arr)
+        self.assertEqual(wgt_str, wgt_arr)
+        self.assertEqual(lbl_arr["AMI"], 1)
+        self.assertEqual(wgt_arr["AMI"], 0.5)
+
+        # Entradas inválidas (`dict` e array 0-d) não devem ativar classes nem lançar erro
+        lbl_dict, _ = extract_targets_for_record({"IMI": 50.0}, "ptbxl")
+        self.assertTrue(all(v == 0 for v in lbl_dict.values()))
+        lbl_0d, _ = extract_targets_for_record(np.array("IMI"), "ptbxl")
+        self.assertTrue(all(v == 0 for v in lbl_0d.values()))
+
     def test_build_processed_labels_ndarray_and_likelihood(self) -> None:
         """Valida build_processed_labels com list() -> np.ndarray do DuckDB e likelihood."""
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -716,6 +767,92 @@ class TestDataPipeline(unittest.TestCase):
         bad_sig[:500, 1] = np.nan  # 10%
         _, is_bad_valid = interpolate_missing_and_validate(bad_sig)
         self.assertFalse(is_bad_valid)
+
+    def test_signal_dc_offset_preserved_and_aberrant_artifact_rejected(self) -> None:
+        """Verifica que offset DC + QRS alto não é ceifado pré-filtro e artefato > 15 mV é rejeitado."""
+        from core.constants import STANDARD_LEADS
+
+        t = np.arange(5000, dtype=np.float32) / 500.0
+        # Onda fisiológica de ±3 mV somada a offset DC de +9 mV (pico bruto +12 mV > antigo clip 10 mV)
+        wave = (3.0 * np.sin(2.0 * np.pi * 2.0 * t))[:, None]
+        raw_with_dc = np.repeat(wave + 9.0, 12, axis=1).astype(np.float32)
+
+        clean, _, is_valid = preprocess_signal_array_for_cnn(
+            raw_signal=raw_with_dc,
+            sampling_rate=500.0,
+            sig_names=list(STANDARD_LEADS),
+            units=["mV"] * 12,
+            return_intermediates=False,
+        )
+        self.assertTrue(is_valid)
+        # No interior do sinal (longe das bordas), a amplitude de ~3 mV deve ser preservada
+        self.assertGreater(float(np.max(clean[500:-500, 0])), 2.7)
+
+        # Artefato violento > 15 mV pós-filtro deve ser rejeitado (em vez de ceifado em ±10 mV)
+        aberrant = np.repeat(wave, 12, axis=1).astype(np.float32)
+        aberrant[2490:2510, 0] = 40.0
+        _, _, is_aberrant_valid = preprocess_signal_array_for_cnn(
+            raw_signal=aberrant,
+            sampling_rate=500.0,
+            sig_names=list(STANDARD_LEADS),
+            units=["mV"] * 12,
+            return_intermediates=False,
+        )
+        self.assertFalse(is_aberrant_valid)
+
+    def test_signal_resample_preserves_frequency_and_mv_zero_copy(self) -> None:
+        """Garante que resample_poly não estica gravações < 10 s e que mV float32 evita cópia."""
+        # 5 s a 500 Hz (2.500 amostras) com 1 Hz -> não deve esticar para 0,5 Hz
+        t5 = np.arange(2500, dtype=np.float32) / 500.0
+        sig_5s = np.repeat(np.sin(2.0 * np.pi * 1.0 * t5)[:, None], 12, axis=1)
+        aligned = resample_ecg_signal(
+            sig_5s, orig_fs=500.0, target_fs=500.0, target_samples=5000
+        )
+        self.assertEqual(aligned.shape, (5000, 12))
+        self.assertTrue(np.allclose(aligned[:2500], sig_5s, atol=1e-6))
+
+        # Caminho zero-copy quando já está em float32 e mV
+        raw_mv = np.ones((100, 12), dtype=np.float32)
+        std_mv, resolved = standardize_amplitude_units_to_mv(raw_mv, ["mV"] * 12)
+        self.assertIs(std_mv, raw_mv)
+        self.assertEqual(len(resolved), 12)
+
+        # 12 s a 250 Hz (3.000 amostras) -> 500 Hz (6.000 amostras) -> recorte central (5.000)
+        t12 = np.arange(3000, dtype=np.float32) / 250.0
+        sig_12s = np.repeat(np.sin(2.0 * np.pi * 1.0 * t12)[:, None], 12, axis=1)
+        cropped = resample_ecg_signal(
+            sig_12s, orig_fs=250.0, target_fs=500.0, target_samples=5000
+        )
+        self.assertEqual(cropped.shape, (5000, 12))
+        # A frequência fundamental de 1 Hz deve permanecer intacta após recorte central
+        fft_freqs = np.fft.rfftfreq(5000, d=1.0 / 500.0)
+        peak_freq = float(fft_freqs[int(np.argmax(np.abs(np.fft.rfft(cropped[:, 0]))))])
+        self.assertAlmostEqual(peak_freq, 1.0, places=1)
+
+    def test_signal_empty_and_post_filter_flatline_rejected(self) -> None:
+        """Garante rejeição limpa de sinal vazio (0, 12) e de flatline residual pós-filtro."""
+        from core.constants import STANDARD_LEADS
+
+        empty_sig = np.empty((0, 12), dtype=np.float32)
+        _, is_empty_valid = interpolate_missing_and_validate(empty_sig)
+        self.assertFalse(is_empty_valid)
+        self.assertEqual(
+            resample_ecg_signal(empty_sig, orig_fs=500.0).shape, (5000, 12)
+        )
+
+        # Ruído fora de banda em 200 Hz (0,5 µV RMS ~ 3,5e-4 mV -> passa pré-filtro, mas vira flatline pós-LPF)
+        t = np.arange(5000, dtype=np.float32) / 500.0
+        out_of_band_200hz = np.repeat(
+            (5e-4 * np.sin(2.0 * np.pi * 200.0 * t))[:, None], 12, axis=1
+        )
+        _, _, is_post_flat_valid = preprocess_signal_array_for_cnn(
+            raw_signal=out_of_band_200hz,
+            sampling_rate=500.0,
+            sig_names=list(STANDARD_LEADS),
+            units=["mV"] * 12,
+            return_intermediates=False,
+        )
+        self.assertFalse(is_post_flat_valid)
 
 
 if __name__ == "__main__":

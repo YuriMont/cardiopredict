@@ -25,7 +25,7 @@ O WFDB é a **porta de entrada (input)**. Sem o pacote WFDB, um arquivo de ECG �
 Embora o WFDB seja perfeito para arquivamento médico, utilizá-lo diretamente dentro de um loop de treinamento de Deep Learning no PyTorch é inviável por três gargalos críticos:
 
 1. **Gargalo de Milhões de Arquivos no Disco:** Para 800 mil exames, o WFDB exige 1,6 milhão de arquivos individuais (`.hea` + `.dat`). Abrir e fechar arquivos soltos repetidamente gera sobrecarga extrema de I/O e esgota a tabela de descritores (*inodes*) do sistema operacional.
-2. **Desperdício Massivo de CPU a Cada Época:** Se lêssemos o sinal bruto direto do WFDB em tempo de execução, o computador teria que recalcular a conversão de escala em mV, reordenar as 12 derivações e aplicar todos os filtros digitais (passa-faixa 0,5–45 Hz e notch) **de novo a cada época de treino para cada exame**. A placa de vídeo (GPU) ficaria 90% do tempo ociosa esperando a CPU terminar de filtrar sinais.
+2. **Desperdício Massivo de CPU a Cada Época:** Se lêssemos o sinal bruto direto do WFDB em tempo de execução, o computador teria que recalcular a conversão de escala em mV, reordenar as 12 derivações e aplicar todos os filtros digitais (passa-alta 0,5 Hz, notch 50/60 Hz e passa-baixa 75 Hz) **de novo a cada época de treino para cada exame**. A placa de vídeo (GPU) ficaria 90% do tempo ociosa esperando a CPU terminar de filtrar sinais.
 3. **Falta de Padronização de Dimensão:** Alguns exames no WFDB têm 9,8 segundos, outros têm 10,2 segundos, e a ordem dos canais varia de hospital para hospital. Redes neurais exigem matrizes tensores de dimensões perfeitamente idênticas e alinhadas.
 
 ---

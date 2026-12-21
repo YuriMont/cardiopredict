@@ -46,8 +46,8 @@ O **CardioPredict Server** foi projetado para atuar como o núcleo analítico de
 │   │   ├── audit.py         # Auditoria de integridade e regras fisiológicas
 │   │   └── split.py         # Lógica de partição por paciente e extração multilabel
 │   ├── processing/          # Processamento de biossinais, ontologia e data augmentation
-│   │   ├── signal.py        # Filtros digitais (0.5-45 Hz, notch 50/60 Hz), ganho (mV) e QA
-│   │   ├── ontology.py      # Motor ontológico v4 bi-hospitalar (MIMIC + PTB-XL -> 32 classes)
+│   │   ├── signal.py        # Filtros digitais (0.5-75 Hz, notch 50/60 Hz), ganho (mV) e QA
+│   │   ├── ontology/        # Subpacote ontológico v4 (rules_ptbxl, rules_mimic, engine)
 │   │   ├── augmentation.py  # Data augmentation fisiológico para treino de sinais 1D
 │   │   ├── measurements.py  # Limpeza de intervalos clínicos derivados (PR, QRS, QT)
 │   │   └── reports.py       # Normalização de linguagem natural e detecção de incerteza
@@ -137,7 +137,7 @@ uv run python src/visualization/plot_patient.py
 1. **Taxa de Amostragem ($f_s$)**: 500 Hz padronizada (5.000 amostras por derivação em 10 segundos).
 2. **Derivações**: Ordem universal padronizada: `I, II, III, aVR, aVL, aVF, V1, V2, V3, V4, V5, V6`.
 3. **Escala Física**: Conforme padrão WFDB convertido para milivolts (mV).
-4. **Filtragem Digital**: Filtro passa-faixa (0,5 Hz a 45 Hz) para mitigação conjunta de oscilação da linha de base e eliminação de interferência das redes elétricas americana (60 Hz) e europeia (50 Hz).
+4. **Filtragem Digital**: Passa-alta Butterworth 2ª ordem em `0,5 Hz` (linha de base sem distorção de ST), Notch duplo `50/60 Hz` ($Q=30$, neutraliza *shortcut learning* Europa vs. EUA) e passa-baixa diagnóstico Butterworth 4ª ordem em `75 Hz` (AHA/ACCF/HRS Parte I, Kligfield et al., 2007), todos em fase zero (`sosfiltfilt`).
 5. **Documentação Completa da Esteira**: Consulte o guia detalhado em [**Pipeline de Processamento e Tratamento de Dados**](docs/obsidian/pipeline_processamento_dados.md).
 
 ---
@@ -164,7 +164,7 @@ uv run pre-commit run --all-files
 
 ## 📚 Base Científica (Ontologia v4)
 
-A modelagem multilabel bi-hospitalar de 32 classes (`src/core/constants.py` e `src/processing/ontology.py`) fundamenta-se diretamente nos seguintes trabalhos e diretrizes clínicas:
+A modelagem multilabel bi-hospitalar de 32 classes (`src/core/constants.py` e `src/processing/ontology/`) fundamenta-se diretamente nos seguintes trabalhos e diretrizes clínicas:
 
 * **PTB-XL / PTB-XL+**:
   * Wagner, P. et al. (2020) — *PTB-XL, a large publicly available electrocardiography dataset* (*Scientific Data*, 7, 154).
@@ -174,7 +174,7 @@ A modelagem multilabel bi-hospitalar de 32 classes (`src/core/constants.py` e `s
   * Perez Alday, E. A. et al. (2020/2021) — *Classification of 12-lead ECGs: The PhysioNet/Computing in Cardiology Challenge 2020* (*Physiological Measurement*, 41(12), 124003).
   * Reyna, M. A. et al. (2022) — *Issues in the automated classification of multilead ECGs using heterogeneous labels and populations* (*Physiological Measurement*, 43(8), 084001).
 * **Diretriz AHA/ACCF/HRS Parte II e Tratamento de Incerteza (`U-Ignore`)**:
-  * Mason, J. W. et al. (2007) — *Recommendations for the Standardization and Interpretation of the Electrocardiogram: Part II: The Electrocardiography Diagnostic Statement List* (*Circulation*, 115(10), pp. 1306–1324).
+  * Mason, J. W. et al. (2007) — *Recommendations for the Standardization and Interpretation of the Electrocardiogram: Part II: The Electrocardiography Diagnostic Statement List* (*Circulation*, 115(10), pp. 1325–1332).
   * Irvin, J. et al. (2019) — *CheXpert: A Large Chest Radiograph Dataset with Uncertainty Labels and Expert Comparison* (*AAAI*, 33(01), pp. 590–597).
 
 ---

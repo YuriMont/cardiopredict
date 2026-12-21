@@ -9,7 +9,7 @@ Bem-vindo à documentação do **CardioPredict Server**. Este diretório reúne 
 * 🎓 **[Guia do Iniciante — O CardioPredict em Linguagem Simples](guia_iniciante.md)**:
   * Introdução acessível para quem não tem formação médica ou em processamento de sinais. Explica as 12 derivações com a analogia das câmeras, o motivo da filtragem, as **32 classes diagnósticas (Ontologia v4)**, DuckDB/HDF5 e um glossário de termos essenciais.
 * 🚀 **[Pipeline de Processamento e Tratamento de Dados](obsidian/pipeline_processamento_dados.md)**:
-  * Guia técnico e arquitetural completo sobre o tratamento de dados de ECG de ponta a ponta: ingestão das bases MIMIC-IV-ECG e PTB-XL, limpeza de códigos sentinela e limites AHA no DuckDB, filtragem digital de biossinais (0.5–45 Hz, notch 50/60 Hz, calibração em mV), motor ontológico multilabel (**32 classes — Ontologia v4**), particionamento no nível do paciente (80/10/10), persistência física em contêineres HDF5 e integração com PyTorch.
+  * Guia técnico e arquitetural completo sobre o tratamento de dados de ECG de ponta a ponta: ingestão das bases MIMIC-IV-ECG e PTB-XL, limpeza de códigos sentinela e limites AHA no DuckDB, filtragem digital de biossinais (0.5–75 Hz, notch 50/60 Hz, calibração em mV), motor ontológico multilabel (**32 classes — Ontologia v4**), particionamento no nível do paciente (80/10/10), persistência física em contêineres HDF5 e integração com PyTorch.
 * 🌐 **[Comparativo das Bases de Dados e Harmonização](obsidian/comparativo_harmonizacao_bases_dados.md)**:
   * Análise das disparidades entre MIMIC-IV-ECG (EUA) e PTB-XL (Alemanha) e como são unificadas física e ontologicamente.
 
@@ -20,7 +20,7 @@ Bem-vindo à documentação do **CardioPredict Server**. Este diretório reúne 
 A pasta [`obsidian/`](obsidian/README.md) contém notas conceituais e aprofundadas sobre cada decisão clínica, fisiológica e de engenharia do sistema:
 
 ### ⚙️ Qualidade de Sinal, Filtragem e Limites Fisiológicos
-* 🔬 **[Decisões de Processamento e Filtragem Digital de Biossinais](obsidian/decisoes_processamento_sinal.md)**: Frequência de 500 Hz, passa-faixa 0,5–45 Hz, filtro Notch duplo 50/60 Hz contra *shortcut learning* e otimizações em larga escala.
+* 🔬 **[Decisões de Processamento e Filtragem Digital de Biossinais](obsidian/decisoes_processamento_sinal.md)**: Frequência de 500 Hz, banda diagnóstica 0,5–75 Hz (AHA/ACCF/HRS Parte I), filtro Notch duplo 50/60 Hz contra *shortcut learning* e otimizações em larga escala.
 * ⚡ **[Limitadores de Integridade Física do Sinal](obsidian/limitadores_qualidade_sinal.md)**: Eletrodo mudo (*flatline*), tolerância máxima de NaNs e eliminação de picos espúrios.
 * 🫀 **[Limitadores Fisiológicos e Códigos de Hardware](obsidian/limites_fisiologicos_medicoes.md)**: Códigos sentinela (29999, 32767, 65535) e limites humanos de FC, PR, QRS e QT.
 
@@ -59,5 +59,5 @@ A pasta [`obsidian/`](obsidian/README.md) contém notas conceituais e aprofundad
   * **Perez Alday et al. (2020/2021)** — *Classification of 12-lead ECGs: The PhysioNet/Computing in Cardiology Challenge 2020* (*Physiological Measurement*, 41(12), 124003).
   * **Reyna et al. (2022)** — *Issues in the automated classification of multilead ECGs using heterogeneous labels and populations* (*Physiological Measurement*, 43(8), 084001).
 * **Diretriz AHA/ACCF/HRS Parte II e CheXpert**:
-  * **Mason et al. (2007)** — *Recommendations for the Standardization and Interpretation of the Electrocardiogram: Part II: The Electrocardiography Diagnostic Statement List* (*Circulation*, 115(10), pp. 1306–1324).
+  * **Mason et al. (2007)** — *Recommendations for the Standardization and Interpretation of the Electrocardiogram: Part II: The Electrocardiography Diagnostic Statement List* (*Circulation*, 115(10), pp. 1325–1332).
   * **Irvin et al. (2019)** — *CheXpert: A Large Chest Radiograph Dataset with Uncertainty Labels and Expert Comparison* (*AAAI*, 33(01), pp. 590–597).
