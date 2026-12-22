@@ -35,6 +35,7 @@ A pasta [`obsidian/`](obsidian/README.md) contém notas conceituais e aprofundad
 * 🏷️ **[Decisões de Modelagem Multilabel e Taxonomia Clínica](obsidian/decisoes_taxonomia_multilabel.md)**: Por que a medicina real exige `Sigmoid` + `BCEWithLogitsLoss`, a **Ontologia v4 bi-hospitalar (5 superclasses + 27 subclasses = 32 classes)**, sistema de pesos (`1.0`/`0.5`/`0.0`) e fundamentação científica completa.
 * 👁️ **[Anatomia Clínica das 12 Derivações: Guia Visual](obsidian/anatomia_12_derivacoes_clinica.md)**: As 12 visões elétricas do coração e sua correlação com as paredes miocárdicas e coronárias.
 * 🎯 **[Decisões de Métricas Clínicas: Por que Acurácia é uma Armadilha](obsidian/decisoes_metricas_clinicas.md)**: O paradoxo do desbalanceamento em emergências, Sensibilidade $\ge 95\%$, Macro AUROC, Macro AUPRC e avaliação `U-Ignore` (`certain_macro_*`).
+* 📚 **[Referências Bibliográficas Consolidadas (Livros em Português + Artigos Primários)](obsidian/referencias_bibliograficas.md)**: Livros clássicos de Cardiologia/ECG (Braunwald, Moffa & Sanches, Friedmann, Goldberger, Guyton & Hall), PDS e ML em português integrados aos artigos primários do projeto.
 
 ---
 

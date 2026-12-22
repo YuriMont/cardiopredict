@@ -41,3 +41,5 @@ Este diretório reúne as explicações aprofundadas, conceituais e acessíveis 
   * A física por trás da taxa de 500 Hz (Nyquist), a escolha da banda diagnóstica 0,5–75 Hz (eliminação de respiração e tremor muscular preservando QRS/ST), o filtro Notch duplo (50/60 Hz para redes europeia e americana) e a calibração física em mV.
 * 🎯 **[Decisões de Métricas Clínicas: Por que Acurácia é uma Armadilha](decisoes_metricas_clinicas.md)**:
   * O paradoxo do desbalanceamento de classes em emergências, o custo catastrófico do Falso Negativo contra o Falso Positivo e a priorização da Sensibilidade $\ge 95\%$, Macro AUROC $\ge 0,90$ e Macro AUPRC.
+* 📚 **[Referências Bibliográficas Consolidadas (Livros em Português + Artigos Primários)](referencias_bibliograficas.md)**:
+  * Catálogo unificado separando livros consolidados em português (Cardiologia/Eletrocardiografia — Braunwald, Moffa & Sanches, Friedmann, Goldberger, Guyton & Hall —, PDS e IA) e artigos primários insubstituíveis (datasets, Ontologia v4, arquiteturas 1D e XAI).

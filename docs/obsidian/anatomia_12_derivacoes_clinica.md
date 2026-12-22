@@ -57,3 +57,15 @@ Na medicina diagnóstica de infarto, uma alteração em apenas uma derivação i
 Ao padronizar os canais de entrada da rede neural como uma matriz `(12, 5000)`, os filtros convolucionais 1D e blocos residuais do modelo aprendem a comparar os padrões de vizinhança elétrica:
 - O modelo aprende que se `V2` e `V3` apresentarem supradesnivelamento simultâneo com onda T hiperaguda, trata-se de uma oclusão crítica da artéria descendente anterior, disparando as classes `AMI = 1` e `MI = 1`.
 - Se as derivações entrassem embaralhadas, essa correlação espacial seria perdida.
+
+---
+
+## 4. Referências Bibliográficas (Livros de Cardiologia em Português)
+
+* **Guyton, A. C.; Hall, J. E.** *Tratado de Fisiologia Médica.* Rio de Janeiro: Grupo GEN / Guanabara Koogan (Elsevier) — fundamentos da eletrofisiologia cardíaca, Lei de Einthoven e derivações bipolares/unipolares.
+* **Moffa, P. J.; Sanches, P. C. R.** *Eletrocardiograma Normal e Patológico.* São Paulo: Roca (InCor-HCFMUSP) — correlação anatômica das 12 derivações, paredes miocárdicas e territórios coronarianos.
+* **Goldberger, A. L.; Goldberger, Z. D.; Shvilkin, A.** *Eletrocardiografia Clínica de Goldberger: Uma Abordagem Simplificada.* Rio de Janeiro: Elsevier / Grupo GEN.
+* **Friedmann, A. A.; Grindler, J.; Oliveira, C. A. R.; Fonseca, A. J.** *Diagnóstico Diferencial no Eletrocardiograma.* Barueri: Editora Manole.
+* **Zipes, D. P.; Libby, P.; Bonow, R. O.; Mann, D. L.; Tomaselli, G. F. (Orgs.).** *Braunwald: Tratado de Doenças Cardiovasculares.* 11ª ed., 2 vols. Rio de Janeiro: Grupo GEN / Guanabara Koogan, 2022.
+
+> Para o catálogo completo (incluindo livros de Processamento Digital de Sinais, Aprendizado de Máquina e artigos primários), consulte [referencias_bibliograficas.md](referencias_bibliograficas.md).
