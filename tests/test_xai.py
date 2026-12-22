@@ -21,6 +21,7 @@ import torch
 from matplotlib.figure import Figure
 from torch import nn
 
+from core.constants import NUM_CLASSES
 from models import ECGMLP, ECGHybridResNetMambaMLP, ECGMamba1D, ECGResNet1D
 from xai import (
     ECGExplainer,
@@ -43,7 +44,7 @@ from xai import (
 class _SyntheticLeadTimeModel(nn.Module):
     """Modelo linear sintético que depende exclusivamente da derivação II [100:200]."""
 
-    def __init__(self, num_classes: int = 30) -> None:
+    def __init__(self, num_classes: int = NUM_CLASSES) -> None:
         super().__init__()
         self.num_classes = num_classes
         self.scale = nn.Parameter(torch.tensor(4.0))
@@ -60,7 +61,7 @@ class _SyntheticLeadTimeModel(nn.Module):
 
 
 class TestXAIEngine(unittest.TestCase):
-    """Valida Grad-CAM 1D, Integrated Gradients e Lead Occlusion nos 3 modelos."""
+    """Valida Grad-CAM 1D, Integrated Gradients e Lead Occlusion nos 4 modelos."""
 
     def setUp(self) -> None:
         torch.manual_seed(42)
@@ -69,14 +70,14 @@ class TestXAIEngine(unittest.TestCase):
 
         self.mlp = ECGMLP(
             in_channels=12,
-            num_classes=30,
+            num_classes=NUM_CLASSES,
             pool_size=32,
             hidden_dims=(32, 16),
             dropout=0.0,
         )
         self.resnet = ECGResNet1D(
             in_channels=12,
-            num_classes=30,
+            num_classes=NUM_CLASSES,
             base_channels=8,
             layers=(1, 1, 1, 1),
             kernel_size=5,
@@ -85,7 +86,7 @@ class TestXAIEngine(unittest.TestCase):
         )
         self.mamba = ECGMamba1D(
             in_channels=12,
-            num_classes=30,
+            num_classes=NUM_CLASSES,
             d_model=16,
             n_layers=1,
             d_state=4,
@@ -99,7 +100,7 @@ class TestXAIEngine(unittest.TestCase):
         )
         self.hybrid = ECGHybridResNetMambaMLP(
             in_channels=12,
-            num_classes=30,
+            num_classes=NUM_CLASSES,
             base_channels=8,
             resnet_layers=(1, 1),
             kernel_size=5,
@@ -257,6 +258,28 @@ class TestXAIEngine(unittest.TestCase):
         self.assertGreater(tf.net_gain_vs_random, 0.0)
         self.assertGreater(lf.insertion_auc, lf.deletion_auc)
         self.assertGreater(lf.net_gain_vs_random, 0.0)
+        # Extremos deduplicados: Deletion(0) == Insertion(1) == RandomDel(0) e Deletion(1) == Insertion(0)
+        self.assertAlmostEqual(
+            float(tf.deletion_probs[0]), float(tf.random_deletion_probs[0]), places=6
+        )
+        self.assertAlmostEqual(
+            float(tf.deletion_probs[-1]), float(tf.insertion_probs[0]), places=6
+        )
+        self.assertAlmostEqual(
+            float(lf.deletion_probs[0]), float(lf.insertion_probs[-1]), places=6
+        )
+        # Determinismo do baseline multi-trial com a mesma seed
+        lf_repeat = evaluate_lead_faithfulness(
+            explainer=explainer,
+            signal=sig,
+            class_target="IMI",
+            lead_importance=res.lead_importance,
+            seed=42,
+            n_random_trials=5,
+        )
+        self.assertTrue(
+            np.allclose(lf.random_deletion_probs, lf_repeat.random_deletion_probs)
+        )
 
         anat = evaluate_anatomical_consistency("IMI", res.lead_importance)
         self.assertIsNotNone(anat)
@@ -325,6 +348,30 @@ class TestXAIEngine(unittest.TestCase):
         )
         self.assertIsInstance(cmp_fig, Figure)
         self.assertTrue(figure_to_png_bytes(cmp_fig, dpi=100).startswith(b"\x89PNG"))
+
+        # Borda final do traçado: `start_sec` além do fim / `duration_sec=0` garante >= 2 amostras
+        fig_edge = plot_ecg_xai_plotly(
+            sig_np, res_ig, fs=500.0, start_sec=99.0, duration_sec=0.0
+        )
+        self.assertIsInstance(fig_edge, go.Figure)
+        mpl_edge = create_ecg_xai_matplotlib_figure(
+            sig_np, res_ig, fs=500.0, start_sec=99.0, duration_sec=0.0
+        )
+        self.assertIsInstance(mpl_edge, Figure)
+        self.assertTrue(figure_to_png_bytes(mpl_edge, dpi=80).startswith(b"\x89PNG"))
+
+        # Fallback seguro quando `optimal_thresholds` tem menos classes que o modelo
+        exp_short_th = ECGExplainer(
+            self.resnet,
+            device=torch.device("cpu"),
+            optimal_thresholds=np.array([0.4], dtype=np.float32),
+        )
+        pred_short = exp_short_th.predict(self.signal)
+        self.assertEqual(len(pred_short["thresholds"]), NUM_CLASSES)
+        self.assertAlmostEqual(float(pred_short["thresholds"][0]), 0.4, places=5)
+        self.assertAlmostEqual(float(pred_short["thresholds"][1]), 0.5, places=5)
+        res_short = exp_short_th.lead_occlusion(self.signal, class_target="MI")
+        self.assertAlmostEqual(res_short.threshold, 0.5, places=5)
 
 
 if __name__ == "__main__":

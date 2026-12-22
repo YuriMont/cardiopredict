@@ -27,6 +27,7 @@ from core.constants import (
     NUM_CLASSES,
     PROCESSED_DATA_DIR,
     SUBCLASSES,
+    SUMMARY_STAMP_TEXTS,
     SUPERCLASSES,
     TARGET_CLASSES,
 )
@@ -45,6 +46,12 @@ from processing.ontology import (
     extract_targets_for_record,
     map_exam_statements,
     parse_mimic_statement,
+)
+from processing.reports import (
+    classify_report_line,
+    extract_core_diagnosis,
+    normalize_report,
+    normalize_reports,
 )
 from processing.signal import (
     interpolate_missing_and_validate,
@@ -677,24 +684,138 @@ class TestDataPipeline(unittest.TestCase):
                 self.assertLess(max_err, atol)
 
     def test_clean_measurements_smoke(self) -> None:
-        """Smoke test para o módulo de medições fisiológicas."""
+        """Valida limpeza de sentinelas, normalização de eixo, QTc e critério ventricular."""
         df_dummy = pd.DataFrame(
             {
-                "study_id": [1],
-                "rr_interval": [800.0],
-                "p_onset": [40.0],
-                "p_end": [120.0],
-                "qrs_onset": [200.0],
-                "qrs_end": [290.0],
-                "t_end": [600.0],
-                "qrs_axis": [30.0],
-                "t_axis": [40.0],
+                "study_id": [1, 2, 3],
+                "report_0": ["Sinus rhythm", "Atrial fibrillation", "Noise"],
+                "rr_interval": [1000.0, 800.0, 29999.0],
+                "p_onset": [40.0, 29999.0, "bad"],
+                "p_end": [120.0, 29999.0, 120.0],
+                "qrs_onset": [200.0, 200.0, 200.0],
+                "qrs_end": [290.0, 290.0, 290.0],
+                "t_end": [600.0, 560.0, 600.0],
+                "p_axis": [60.0, 29999.0, 45.0],
+                "qrs_axis": [270.0, -30.0, 32767.0],
+                "t_axis": [40.0, 350.0, 40.0],
             }
         )
         cleaned = clean_machine_measurements(df_dummy)
-        self.assertIn("heart_rate_bpm", cleaned.columns)
-        self.assertEqual(cleaned["heart_rate_bpm"].iloc[0], 75.0)
+        self.assertNotIn("report_0", cleaned.columns)
+
+        # Linha 0: RR=1000 ms (60 bpm), QT=400 ms -> QTcF == QTcFram == 400 ms; eixo 270 -> -90
+        self.assertEqual(cleaned["heart_rate_bpm"].iloc[0], 60.0)
+        self.assertEqual(cleaned["qrs_axis"].iloc[0], -90.0)
+        self.assertAlmostEqual(
+            float(cleaned["qtc_fridericia_ms"].iloc[0]), 400.0, places=2
+        )
+        self.assertAlmostEqual(
+            float(cleaned["qtc_framingham_ms"].iloc[0]), 400.0, places=2
+        )
         self.assertEqual(cleaned["is_technically_valid"].iloc[0], 1)
+
+        # Linha 1 (AFIB sem onda P: sentinelas 29999 viram NaN, mas exame permanece válido)
+        self.assertTrue(pd.isna(cleaned["p_onset"].iloc[1]))
+        self.assertTrue(pd.isna(cleaned["pr_interval"].iloc[1]))
+        self.assertEqual(cleaned["t_axis"].iloc[1], -10.0)
+        self.assertEqual(cleaned["heart_rate_bpm"].iloc[1], 75.0)
+        self.assertAlmostEqual(
+            float(cleaned["qtc_fridericia_ms"].iloc[1]),
+            round(360.0 / (0.8 ** (1.0 / 3.0)), 2),
+            places=2,
+        )
+        self.assertAlmostEqual(
+            float(cleaned["qtc_framingham_ms"].iloc[1]),
+            round(360.0 + 154.0 * (1.0 - 0.8), 2),
+            places=2,
+        )
+        self.assertEqual(cleaned["is_technically_valid"].iloc[1], 1)
+
+        # Linha 2 (sentinelas ventriculares 29999/32767 e string inválida -> inválido)
+        self.assertTrue(pd.isna(cleaned["rr_interval"].iloc[2]))
+        self.assertTrue(pd.isna(cleaned["qrs_axis"].iloc[2]))
+        self.assertTrue(pd.isna(cleaned["p_onset"].iloc[2]))
+        self.assertEqual(cleaned["is_technically_valid"].iloc[2], 0)
+
+        # DataFrame parcial (sem colunas de onda P) não deve lançar KeyError
+        partial = clean_machine_measurements(pd.DataFrame({"rr_interval": [750.0]}))
+        self.assertEqual(partial["heart_rate_bpm"].iloc[0], 80.0)
+        self.assertEqual(partial["is_technically_valid"].iloc[0], 0)
+
+        # QTc extremo (> 750 ms): RR=200 ms + QT=650 ms -> QTcF > 1100 ms deve virar NaN
+        qtc_extreme = clean_machine_measurements(
+            pd.DataFrame(
+                {"rr_interval": [200.0], "qrs_onset": [100.0], "t_end": [750.0]}
+            )
+        )
+        self.assertEqual(qtc_extreme["qt_interval"].iloc[0], 650.0)
+        self.assertTrue(pd.isna(qtc_extreme["qtc_fridericia_ms"].iloc[0]))
+        self.assertTrue(pd.isna(qtc_extreme["qtc_framingham_ms"].iloc[0]))
+
+    def test_reports_normalization_and_classification(self) -> None:
+        """Valida normalização, sínteses globais, avisos técnicos e achados borderline em reports.py."""
+        # Carimbos globais de resumo (incluindo `summary: abnormal` -> `abnormal`)
+        self.assertEqual(normalize_report("Summary: Abnormal"), "abnormal")
+        self.assertIn("abnormal", SUMMARY_STAMP_TEXTS)
+        self.assertEqual(
+            normalize_report("1st degree A-V block"), "first degree av block"
+        )
+        self.assertIsNone(normalize_report(np.nan))
+
+        self.assertEqual(classify_report_line("normal ecg"), ("normal", 0, 0, 1.0))
+        self.assertEqual(
+            classify_report_line("borderline ecg"), ("borderline", 1, 1, 0.5)
+        )
+        self.assertEqual(classify_report_line("abnormal"), ("abnormal", 0, 0, 1.0))
+        self.assertEqual(classify_report_line("abnormal ecg"), ("abnormal", 0, 0, 1.0))
+        self.assertEqual(
+            classify_report_line("Summary: Abnormal"), ("abnormal", 0, 0, 1.0)
+        )
+
+        # Achado específico com `borderline` deve ser `finding` (peso 0.5), não carimbo global
+        self.assertEqual(
+            classify_report_line("borderline left ventricular hypertrophy"),
+            ("finding", 1, 1, 0.5),
+        )
+        # Aviso técnico do hardware deve ser `non_diagnostic` com peso 0.0 (`U-Ignore`)
+        self.assertEqual(
+            classify_report_line("age not entered, assumed to be 50 years old"),
+            ("non_diagnostic", 0, 0, 0.0),
+        )
+        self.assertEqual(
+            classify_report_line("lead(s) unsuitable for analysis"),
+            ("non_diagnostic", 0, 0, 0.0),
+        )
+
+        # Extração do núcleo diagnóstico removendo prefixos AHA Parte II
+        self.assertEqual(
+            extract_core_diagnosis("cannot rule out anterior infarct"),
+            "anterior infarct",
+        )
+        self.assertEqual(
+            extract_core_diagnosis("borderline left ventricular hypertrophy"),
+            "left ventricular hypertrophy",
+        )
+
+        # `normalize_reports` via NumPy + retorno estruturado em DataFrame vazio
+        df_rep = pd.DataFrame(
+            {
+                "study_id": [10, 11],
+                "report_0": ["Summary: Abnormal", "Borderline LVH"],
+                "report_1": ["Age not entered", np.nan],
+            }
+        )
+        out = normalize_reports(df_rep)
+        self.assertEqual(len(out), 3)
+        self.assertEqual(
+            list(out["diagnostic_category"]),
+            ["abnormal", "non_diagnostic", "finding"],
+        )
+        self.assertEqual(list(out["confidence_weight"]), [1.0, 0.0, 0.5])
+
+        empty_out = normalize_reports(pd.DataFrame({"study_id": [], "report_0": []}))
+        self.assertTrue(empty_out.empty)
+        self.assertIn("diagnostic_category", empty_out.columns)
 
     def test_pytorch_dataset_loading(self) -> None:
         """Valida a leitura do CardioECGDataset a partir do contêiner HDF5."""

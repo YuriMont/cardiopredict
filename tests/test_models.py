@@ -208,6 +208,89 @@ class TestECGMLP(unittest.TestCase):
         x_eval = aug(x)
         self.assertTrue(torch.equal(x_eval, x))
 
+        # 1. Shift não-circular: rampa monótona deve permanecer não-decrescente (sem costura)
+        ramp = (
+            torch.linspace(0.0, 1.0, 5000).view(1, 1, 5000).expand(8, 12, 5000).clone()
+        )
+        aug_shift = ECGPhysiologicalAugment(
+            max_shift_ratio=0.10,
+            amplitude_scale_jitter=0.0,
+            noise_std=0.0,
+            lead_dropout_prob=0.0,
+        )
+        aug_shift.train()
+        shifted = aug_shift(ramp)
+        self.assertTrue(bool(torch.all(shifted[:, :, 1:] >= shifted[:, :, :-1]).item()))
+
+        # 2. Escala global preserva razões inter-derivação e respeita [0.9, 1.1]
+        leads_const = torch.ones(16, 12, 100)
+        leads_const[:, 1, :] = 2.0
+        aug_scale = ECGPhysiologicalAugment(
+            max_shift_ratio=0.0,
+            amplitude_scale_jitter=0.10,
+            noise_std=0.0,
+            lead_dropout_prob=0.0,
+        )
+        aug_scale.train()
+        scaled = aug_scale(leads_const)
+        self.assertTrue(
+            torch.allclose(
+                scaled[:, 1, :] / scaled[:, 0, :], torch.full((16, 100), 2.0)
+            )
+        )
+        self.assertGreaterEqual(float(scaled[:, 0, 0].min().item()), 0.90 - 1e-6)
+        self.assertLessEqual(float(scaled[:, 0, 0].max().item()), 1.10 + 1e-6)
+
+        # 3. Ruído limitado em banda (<= 75 Hz) com RMS exato ≈ 0.015 mV
+        torch.manual_seed(0)
+        aug_noise = ECGPhysiologicalAugment(
+            max_shift_ratio=0.0,
+            amplitude_scale_jitter=0.0,
+            noise_std=0.015,
+            lead_dropout_prob=0.0,
+        )
+        aug_noise.train()
+        noise = aug_noise(torch.zeros(16, 12, 5000))
+        self.assertAlmostEqual(float(noise.std().item()), 0.015, delta=1.5e-3)
+        freqs = torch.fft.rfftfreq(5000, d=1.0 / 500.0)
+        psd = torch.fft.rfft(noise, dim=-1).abs().pow(2).mean(dim=(0, 1))
+        in_band_ratio = float((psd[freqs <= 100.0].sum() / psd.sum()).item())
+        high_band_ratio = float((psd[freqs >= 125.0].sum() / psd.sum()).item())
+        self.assertGreater(in_band_ratio, 0.98)
+        self.assertLess(high_band_ratio, 0.005)
+
+        # 4. Lead dropout branchless: exatamente 1 derivação zerada por exame (sem mutar entrada)
+        ones_in = torch.ones(8, 12, 64)
+        aug_drop = ECGPhysiologicalAugment(
+            max_shift_ratio=0.0,
+            amplitude_scale_jitter=0.0,
+            noise_std=0.0,
+            lead_dropout_prob=1.0,
+        )
+        aug_drop.train()
+        dropped = aug_drop(ones_in)
+        zeroed_leads_per_sample = (dropped.abs().sum(dim=-1) == 0.0).sum(dim=-1)
+        self.assertTrue(
+            torch.equal(zeroed_leads_per_sample, torch.ones(8, dtype=torch.long))
+        )
+        self.assertTrue(torch.equal(ones_in, torch.ones(8, 12, 64)))
+
+        # 5. Buffer FIR não sofre downcast permanente sob entrada bfloat16 (AMP-safe)
+        _ = aug_noise(torch.zeros(2, 12, 128, dtype=torch.bfloat16))
+        self.assertIsNotNone(aug_noise._noise_kernel)
+        assert aug_noise._noise_kernel is not None
+        self.assertEqual(aug_noise._noise_kernel.dtype, torch.float32)
+
+        # 6. Validação de argumentos inválidos (incluindo NaN e noise_lowpass_hz <= 0)
+        with self.assertRaises(ValueError):
+            ECGPhysiologicalAugment(max_shift_ratio=1.0)
+        with self.assertRaises(ValueError):
+            ECGPhysiologicalAugment(noise_std=-0.01)
+        with self.assertRaises(ValueError):
+            ECGPhysiologicalAugment(noise_std=float("nan"))
+        with self.assertRaises(ValueError):
+            ECGPhysiologicalAugment(noise_lowpass_hz=0.0)
+
     def test_detailed_metrics_report_and_formatting(self) -> None:
         """Valida cálculo de métricas detalhadas (PR-AUC, ECE, Brier, 33 classes) e formatação."""
         from models.evaluation import (

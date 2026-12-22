@@ -459,22 +459,33 @@ CLINICAL_LEAD_TERRITORIES: dict[str, tuple[str, ...]] = {
 }
 
 # =============================================================================
-# 3. Limites Fisiológicos Humanos (Diretrizes AHA/ACCF/HRS)
+# 4. Limites de Validação de Medições Numéricas (Hardware 12SL vs. Fisiologia)
 # =============================================================================
-# Valores fora destas faixas indicam ruído extremo ou códigos sentinela de hardware (ex: 29999, 32767).
+# Separa dois tipos distintos de faixas de plausibilidade:
+#   • Fiduciais do batimento mediano (`p_onset`..`t_end`): coordenadas temporais
+#     específicas da janela do eletrocardiógrafo (GE 12SL / MIMIC-IV-ECG; Gow et
+#     al., 2023), filtrando códigos sentinela de 16 bits (`29999`, `32767`, `65535`).
+#   • Eixos frontais (`p_axis`, `qrs_axis`, `t_axis`): aceita hardware em [-180, 180]
+#     ou [0, 360) antes da normalização circular para [-180°, +180°] (Mason et al., 2007).
+#   • `rr_interval` e `DERIVED_INTERVAL_LIMITS`: envelopes extremos de plausibilidade
+#     biológica que preservam patologias severas (Surawicz 2009; Rautaharju 2009;
+#     Hancock 2009; Mason 2007).
 PHYSIOLOGICAL_LIMITS: dict[str, tuple[int, int]] = {
-    "rr_interval": (200, 3000),  # 20 bpm a 300 bpm
-    "p_onset": (1, 1000),
+    "rr_interval": (200, 3000),  # 20 bpm a 300 bpm (envelope extremo humano)
+    "p_onset": (1, 1000),  # Coordenada fiducial do median beat (ms)
     "p_end": (1, 1200),
     "qrs_onset": (1, 1500),
     "qrs_end": (1, 1800),
     "t_end": (100, 2500),
-    "p_axis": (-180, 360),
+    "p_axis": (-180, 360),  # Normalizado posteriormente para [-180°, +180°]
     "qrs_axis": (-180, 360),
     "t_axis": (-180, 360),
 }
 
-# Limites fisiológicos para intervalos cardíacos derivados (em ms)
+# Colunas de eixo elétrico frontal sujeitas à normalização circular [-180°, +180°]
+ELECTRICAL_AXIS_COLS: tuple[str, ...] = ("p_axis", "qrs_axis", "t_axis")
+
+# Envelopes extremos de plausibilidade para intervalos derivados (em ms)
 DERIVED_INTERVAL_LIMITS: dict[str, tuple[int, int]] = {
     "p_duration": (30, 200),
     "pr_interval": (60, 450),
@@ -482,7 +493,11 @@ DERIVED_INTERVAL_LIMITS: dict[str, tuple[int, int]] = {
     "qt_interval": (200, 700),
 }
 
-# Colunas essenciais do ciclo ventricular para auditoria de sinal
+# Envelope extremo de plausibilidade para QTc corrigido (Fridericia / Framingham, em ms)
+QTC_PLAUSIBILITY_LIMITS_MS: tuple[float, float] = (200.0, 750.0)
+
+# Colunas essenciais do ciclo ventricular para auditoria técnica (omite onda P para não
+# descartar exames válidos de Fibrilação Atrial / Flutter sem onda P fisiológica)
 ESSENTIAL_VENTRICULAR_COLS: list[str] = [
     "rr_interval",
     "qrs_onset",
@@ -495,15 +510,17 @@ ESSENTIAL_VENTRICULAR_COLS: list[str] = [
 ]
 
 # =============================================================================
-# 4. Textos de Resumo e Prefixos Não-Diagnósticos
+# 5. Textos de Resumo e Prefixos Não-Diagnósticos (GE 12SL / AHA Parte II)
 # =============================================================================
-SUMMARY_STAMP_TEXTS: set[str] = {
-    "normal ecg",
-    "normal ecg except for rate",
-    "within normal limits",
-    "borderline ecg",
-    "abnormal ecg",
-}
+NORMAL_SUMMARY_TEXTS: frozenset[str] = frozenset(
+    {"normal ecg", "normal ecg except for rate", "within normal limits"}
+)
+BORDERLINE_SUMMARY_TEXTS: frozenset[str] = frozenset({"borderline ecg"})
+ABNORMAL_SUMMARY_TEXTS: frozenset[str] = frozenset({"abnormal ecg", "abnormal"})
+
+SUMMARY_STAMP_TEXTS: set[str] = set(
+    NORMAL_SUMMARY_TEXTS | BORDERLINE_SUMMARY_TEXTS | ABNORMAL_SUMMARY_TEXTS
+)
 
 NON_DIAGNOSTIC_PREFIXES: tuple[str, ...] = (
     "age not entered",

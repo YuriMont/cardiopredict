@@ -1,13 +1,26 @@
 """Motor de Atribuições XAI para ECG de 12 Derivações (PyTorch Puro).
 
-Implementa os três paradigmas centrais da literatura de explicabilidade em ECG 12D
-sobre modelos multilabel (`ECGMLP`, `ECGResNet1D` e `ECGMamba1D`):
-  1. `gradcam` (Grad-CAM 1D): localização temporal em `ECGResNet1D` (`stage4`)
-     e `ECGMamba1D` (`final_norm`).
-  2. `integrated_gradients` (IG): atribuição axiomática completa `(12, 5000)` nos
-     3 modelos usando a linha isoelétrica `0.0 mV` como baseline.
-  3. `lead_occlusion`: oclusão contrafactual por derivação em lote único `(13, 12, L)`
-     medindo a queda direta de probabilidade e logit por derivação nos 3 modelos.
+Implementa três paradigmas complementares da literatura de explicabilidade sobre
+os 4 modelos multilabel (`ECGMLP`, `ECGResNet1D`, `ECGMamba1D` e
+`ECGHybridResNetMambaMLP`):
+  1. `gradcam` (**Grad-CAM 1D** — Selvaraju et al., 2017, *ICCV*, pp. 618–626):
+     localização temporal compartilhada `(L,)` sobre `ECGResNet1D.stage4`,
+     `ECGMamba1D.final_norm` e `ECGHybridResNetMambaMLP.final_norm`. Adota
+     Grad-CAM puro com `ReLU` (e nunca Guided Backprop / Guided Grad-CAM), pois
+     passa nas checagens de sanidade de aleatorização de parâmetros (Adebayo et
+     al., 2018, *NeurIPS*). Rejeita `ECGMLP` por ausência de mapa temporal após
+     o *flatten*.
+  2. `integrated_gradients` (**Integrated Gradients** — Sundararajan, Taly & Yan,
+     2017, *ICML / PMLR 70*, pp. 3319–3328): atribuição axiomática completa
+     `(12, L)` nos 4 modelos, satisfazendo Sensibilidade e Invariância de
+     Implementação. Utiliza a **linha isoelétrica `0,0 mV`** (ausência de
+     potencial elétrico cardíaco) como baseline físico, quadratura trapezoidal
+     composta (erro O(1/N^2)) e auditoria explícita do **axioma de completude**
+     (`convergence_delta = |(f(x) - f(0)) - sum(IG)|`).
+  3. `lead_occlusion` (**Oclusão Contrafactual por Derivação** — Zeiler & Fergus,
+     2014, *ECCV*, pp. 825–827): perturbação agnóstica a modelo em lote único
+     `(13, 12, L)`, substituindo cada derivação pela linha isoelétrica `0,0 mV`
+     e medindo a queda direta de probabilidade (`Δp`) e logit (`Δz`).
 """
 
 from __future__ import annotations
@@ -386,6 +399,12 @@ class ECGExplainer:
             tensor = apply_signal_standardization(tensor, self.standardize_mode)
         return tensor.to(self.device)
 
+    def _threshold_for(self, class_idx: int) -> float:
+        """Retorna o limiar calibrado da classe (ou fallback `0.5` se ausente)."""
+        if class_idx < self.optimal_thresholds.size:
+            return float(self.optimal_thresholds[class_idx])
+        return 0.5
+
     def predict(
         self,
         signal: torch.Tensor | np.ndarray,
@@ -400,7 +419,11 @@ class ECGExplainer:
 
         logits = logits_t.numpy()
         probs = probs_t.numpy()
-        thresholds = self.optimal_thresholds[: len(probs)]
+        if self.optimal_thresholds.size >= len(probs):
+            thresholds = self.optimal_thresholds[: len(probs)]
+        else:
+            thresholds = np.full(len(probs), 0.5, dtype=np.float32)
+            thresholds[: self.optimal_thresholds.size] = self.optimal_thresholds
         positives = probs >= thresholds
 
         predicted_classes: list[dict[str, Any]] = []
@@ -570,7 +593,7 @@ class ECGExplainer:
 
         logit_val = float(target_logit_t.detach().cpu().item())
         prob_val = float(torch.sigmoid(target_logit_t.detach().cpu()).item())
-        th_val = float(self.optimal_thresholds[class_idx])
+        th_val = self._threshold_for(class_idx)
 
         return ExplanationResult(
             model_name=self.model_name,
@@ -669,7 +692,7 @@ class ECGExplainer:
         lead_signed = ig_np.sum(axis=1).astype(np.float32)  # (12,)
 
         prob_val = float(torch.sigmoid(torch.tensor(input_logit)).item())
-        th_val = float(self.optimal_thresholds[class_idx])
+        th_val = self._threshold_for(class_idx)
 
         return ExplanationResult(
             model_name=self.model_name,
@@ -735,7 +758,7 @@ class ECGExplainer:
         else:
             lead_importance = _normalize_distribution(np.abs(delta_prob))
 
-        th_val = float(self.optimal_thresholds[class_idx])
+        th_val = self._threshold_for(class_idx)
 
         return ExplanationResult(
             model_name=self.model_name,

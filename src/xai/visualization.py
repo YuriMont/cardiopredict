@@ -4,6 +4,17 @@ Fornece:
   - Gráficos interativos em Plotly para a Aba 7 do Dashboard Streamlit
   - Figuras estáticas em alta resolução (300 DPI, `Figure` + `FigureCanvasAgg`
     thread-safe sem estado global pyplot) prontas para artigos, TCC e CLI
+
+Decisões de visualização clinicamente fundamentadas:
+  • Layout canônico `6×2` (`I, II, III, aVR, aVL, aVF` à esquerda; `V1..V6` à
+    direita) em `mV × s` com grade rosada inspirada no papel milimetrado padrão
+    (Kligfield et al., 2007 — AHA/ACCF/HRS Parte I).
+  • Destaque explícito (`★` / `*` + cor carmesim) dos territórios anatômicos
+    clássicos (`CLINICAL_LEAD_TERRITORIES` — Surawicz 2009; Hancock 2009;
+    Wagner 2009) e separação visual inequívoca entre atribuições por derivação
+    (IG / Oclusão) e mapa temporal compartilhado (Grad-CAM 1D).
+  • Subamostragem de heatmaps via `max` por faixa (`_bin_1d`) para preservar
+    picos estreitos de saliência sobre o complexo QRS e segmento ST sem diluição.
 """
 
 from __future__ import annotations
@@ -53,12 +64,29 @@ def _to_channels_first(signal_mv: np.ndarray) -> np.ndarray:
 
 
 def _bin_1d(values: np.ndarray, n_bins: int = 160) -> np.ndarray:
-    """Agrega um vetor 1D em `n_bins` faixas para renderização leve de heatmaps."""
+    """Agrega um vetor 1D via máximo por faixa (preserva picos estreitos de QRS/ST)."""
     arr = np.asarray(values, dtype=np.float32).ravel()
     if arr.size <= n_bins:
         return arr
     chunks = np.array_split(arr, n_bins)
     return np.array([float(c.max()) for c in chunks if c.size > 0], dtype=np.float32)
+
+
+def _resolve_window_indices(
+    total_len: int,
+    fs: float,
+    start_sec: float,
+    duration_sec: float,
+) -> tuple[int, int]:
+    """Calcula `[start_idx, end_idx)` dentro de `[0, total_len]` com >= 2 amostras."""
+    if total_len < 2:
+        raise ValueError(
+            f"Sinal de ECG precisa de ao menos 2 amostras para visualização, recebeu {total_len}."
+        )
+    start_idx = max(0, min(total_len - 2, round(start_sec * fs)))
+    desired_end = max(start_idx + 2, round((start_sec + max(duration_sec, 0.0)) * fs))
+    end_idx = min(total_len, desired_end)
+    return start_idx, end_idx
 
 
 def _extract_per_lead_heatmaps(
@@ -112,10 +140,7 @@ def plot_ecg_xai_plotly(
     """Gera traçado interativo de 12 derivações (6x2) com mapa de calor XAI em Plotly."""
     sig = _to_channels_first(signal_mv)
     total_len = int(sig.shape[1])
-    start_idx = max(0, min(total_len - 1, round(start_sec * fs)))
-    end_idx = max(
-        start_idx + 10, min(total_len, round((start_sec + duration_sec) * fs))
-    )
+    start_idx, end_idx = _resolve_window_indices(total_len, fs, start_sec, duration_sec)
 
     time_axis = np.arange(start_idx, end_idx, dtype=np.float32) / float(fs)
     heat_matrix, is_per_lead = _extract_per_lead_heatmaps(
@@ -447,10 +472,7 @@ def create_ecg_xai_matplotlib_figure(
     """Constrói figura 300 DPI pronta para publicação em Matplotlib (thread-safe)."""
     sig = _to_channels_first(signal_mv)
     total_len = int(sig.shape[1])
-    start_idx = max(0, min(total_len - 1, round(start_sec * fs)))
-    end_idx = max(
-        start_idx + 10, min(total_len, round((start_sec + duration_sec) * fs))
-    )
+    start_idx, end_idx = _resolve_window_indices(total_len, fs, start_sec, duration_sec)
 
     time_axis = np.arange(start_idx, end_idx, dtype=np.float32) / float(fs)
     heat_matrix, is_per_lead = _extract_per_lead_heatmaps(
@@ -610,13 +632,10 @@ def create_model_comparison_matplotlib_figure(
     smooth_window: int = 25,
     exam_label: str = "",
 ) -> Figure:
-    """Gera grade comparativa entre modelos (`ECGMLP`, `ECGResNet1D`, `ECGMamba1D`)."""
+    """Gera grade comparativa entre modelos (`ECGMLP`, `ECGResNet1D`, `ECGMamba1D`, `ECGHybrid`)."""
     sig = _to_channels_first(signal_mv)
     total_len = int(sig.shape[1])
-    start_idx = max(0, min(total_len - 1, round(start_sec * fs)))
-    end_idx = max(
-        start_idx + 10, min(total_len, round((start_sec + duration_sec) * fs))
-    )
+    start_idx, end_idx = _resolve_window_indices(total_len, fs, start_sec, duration_sec)
     time_axis = np.arange(start_idx, end_idx, dtype=np.float32) / float(fs)
     lead_name = STANDARD_LEADS[lead_idx] if 0 <= lead_idx < 12 else f"Lead {lead_idx}"
 
@@ -677,7 +696,18 @@ def create_model_comparison_matplotlib_figure(
         ax_bar = fig.add_subplot(gs[row_idx, 1])
         if exp.lead_importance is not None:
             imp_pct = np.asarray(exp.lead_importance, dtype=np.float32) * 100.0
-            ax_bar.bar(STANDARD_LEADS, imp_pct, color="#dc2626", alpha=0.85)
+            expected_leads = set(
+                CLINICAL_LEAD_TERRITORIES.get(exp.class_name.upper(), ())
+            )
+            bar_colors = [
+                "#dc2626" if lead in expected_leads else "#475569"
+                for lead in STANDARD_LEADS
+            ]
+            x_labels = [
+                f"{lead}*" if lead in expected_leads else lead
+                for lead in STANDARD_LEADS
+            ]
+            ax_bar.bar(x_labels, imp_pct, color=bar_colors, alpha=0.88)
             ax_bar.set_ylabel("Peso (%)", fontsize=8.5)
             ax_bar.tick_params(axis="x", labelsize=7.5, rotation=45)
             ax_bar.set_title("Distribuição nas 12 Derivações", fontsize=9)

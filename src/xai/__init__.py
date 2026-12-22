@@ -1,9 +1,22 @@
 """Pacote de Explicabilidade Clínica e Acadêmica (XAI) do CardioPredict.
 
 Unifica atribuições em PyTorch puro (`Grad-CAM 1D`, `Integrated Gradients` e
-`Lead Occlusion`), avaliação quantitativa de fidelidade (`Deletion/Insertion AUC`,
-consistência anatômica clínica e concordância entre modelos) e visualizações
-interativas (Plotly) e de alta resolução 300 DPI (Matplotlib).
+`Lead Occlusion`) nos 4 modelos (`ECGMLP`, `ECGResNet1D`, `ECGMamba1D` e
+`ECGHybridResNetMambaMLP`), avaliação quantitativa de fidelidade (`Deletion` /
+`Insertion AUC` com baseline aleatório multi-trial, consistência anatômica
+clínica e concordância intra/inter-modelos) e visualizações interativas (Plotly)
+e de alta resolução 300 DPI (Matplotlib).
+
+Base científica do pacote XAI:
+  • Grad-CAM 1D: Selvaraju et al. (2017), ICCV, pp. 618–626; checagens de
+    sanidade em Adebayo et al. (2018), NeurIPS.
+  • Integrated Gradients: Sundararajan, Taly & Yan (2017), ICML / PMLR 70,
+    pp. 3319–3328 (axiomas de Sensibilidade, Invariância e Completude).
+  • Oclusão Contrafactual por Derivação: Zeiler & Fergus (2014), ECCV, pp. 825–827.
+  • Fidelidade por Perturbação (Deletion / Insertion AUC e MoRF): Samek et al.
+    (2017), IEEE TNNLS 28(11), pp. 2660–2673; Petsiuk, Das & Saenko (2018), BMVC.
+  • Territórios Anatômicos e Padrão Visual 12D: diretrizes AHA/ACCF/HRS Partes I,
+    III, V e VI (Kligfield 2007; Surawicz 2009; Hancock 2009; Wagner 2009).
 """
 
 from __future__ import annotations

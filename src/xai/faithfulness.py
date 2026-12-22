@@ -1,16 +1,32 @@
 """Avaliação Quantitativa de Fidelidade e Benchmark Acadêmico de XAI para ECG 12D.
 
-Implementa as métricas padrão da literatura de interpretabilidade biomédica:
-  - Deletion AUC e Insertion AUC temporal (janelas contíguas de 200 ms) com controle
-    por permutação aleatória (`deletion_gain_vs_random`, `insertion_gain_vs_random` e
-    `net_gain_vs_random`, invariantes ao viés de linha de base `p(0)` de cada arquitetura)
-  - Deletion AUC e Insertion AUC por derivação (12 derivações)
-  - Consistência Anatômica Clínica (massa de atribuição e Top-3 Hit em territórios AHA/ESC)
-  - Concordância Intra-Modelo (IG vs Lead Occlusion por escore contínuo, Grad-CAM vs IG
-    em janelas fisiológicas de 200 ms)
-  - Concordância Inter-Modelos (ECGMLP vs ECGResNet1D vs ECGMamba1D)
-  - Runner estratificado determinístico sobre `test.h5` priorizando positivos confirmados
-    (`weight == 1.0`, zero data leakage)
+Implementa as métricas quantitativas padrão da literatura de interpretabilidade:
+  1. **Deletion / Insertion AUC temporal e por derivação** (*Samek et al., 2017*,
+     *IEEE TNNLS* 28(11), pp. 2660–2673; *Petsiuk, Das & Saenko, 2018*, *BMVC*):
+     - Segmentação temporal em janelas contíguas de `200 ms` (`n_segments = 50`
+       em 10 s), compatíveis com a escala fisiológica de um complexo QRS
+       (`80–120 ms`) ou segmento ST-T (`150–250 ms`), evitando artefatos de
+       perturbação ponto-a-ponto isolada.
+     - Controle nulo por média de múltiplas permutações aleatórias
+       (`n_random_trials = 5`, reduzindo variância de Monte Carlo): calcula
+       `deletion_gain_vs_random`, `insertion_gain_vs_random` e
+       `net_gain_vs_random`, métrica invariante ao viés de linha de base `p(0)`
+       de cada arquitetura (alinhado ao princípio de controles nulos de *Adebayo
+       et al., 2018*, *NeurIPS*).
+  2. **Consistência Anatômica Clínica (`evaluate_anatomical_consistency`)**:
+     - Avalia massa de atribuição, fator de enriquecimento sobre o acaso e
+       `Top-1 / Top-3 Hit` nos territórios clássicos das 12 derivações
+       (`CLINICAL_LEAD_TERRITORIES` — diretrizes AHA/ACCF/HRS Partes III, V e VI:
+       *Surawicz et al., 2009*; *Hancock et al., 2009*; *Wagner et al., 2009*),
+       análoga ao *Pointing Game* (*Petsiuk et al., 2018*).
+  3. **Concordância Intra-Modelo e Inter-Modelos**:
+     - Spearman sobre escores assinados por derivação (IG vs. Oclusão) e Pearson
+       sobre janelas de `200 ms` (Grad-CAM vs. IG), além da comparação pareada
+       entre as 4 arquiteturas (`ECGMLP`, `ECGResNet1D`, `ECGMamba1D` e
+       `ECGHybridResNetMambaMLP`).
+  4. **Amostragem estratificada em `test.h5` priorizando `weight == 1.0`**:
+     - Segue a política `U-Ignore` (*Irvin et al., 2019*, *CheXpert*, *AAAI*) e
+       o isolamento estrito no nível do paciente (zero data leakage).
 """
 
 from __future__ import annotations
@@ -186,8 +202,15 @@ def evaluate_temporal_faithfulness(
     baseline_value: float = 0.0,
     seed: int = 42,
     apply_standardize: bool = False,
+    n_random_trials: int = 5,
 ) -> FaithfulnessResult:
-    """Calcula curvas e AUCs de Deletion e Insertion temporal por janelas contíguas."""
+    """Calcula curvas e AUCs de Deletion e Insertion temporal por janelas contíguas.
+
+    A linha de controle aleatória é estimada pela média de `n_random_trials`
+    permutações independentes (evitando variância elevada em exames individuais),
+    e os extremos `k=0` / `k=total` são avaliados uma única vez para economizar
+    passes de inferência.
+    """
     class_idx, _ = resolve_class_index(class_target, explainer.class_names)
     x = explainer._prepare_input(signal, apply_standardize=apply_standardize)[0].cpu()
     seq_len = int(x.shape[-1])
@@ -203,54 +226,108 @@ def evaluate_temporal_faithfulness(
         for seg in np.array_split(np.arange(seq_len, dtype=np.int64), eff_segments)
         if seg.size > 0
     ]
+    n_seg = len(segments)
     seg_scores = np.array(
         [float(imp[seg].mean()) for seg in segments], dtype=np.float64
     )
     ranked_order = np.argsort(seg_scores)[::-1]
 
+    eff_trials = max(1, int(n_random_trials))
     rng = np.random.default_rng(seed)
-    random_order = rng.permutation(len(segments))
+    random_orders = [rng.permutation(n_seg) for _ in range(eff_trials)]
 
     eff_steps = max(2, int(n_steps))
     n_pts = eff_steps + 1
     fractions = np.linspace(0.0, 1.0, n_pts, dtype=np.float32)
-    counts = np.round(fractions * len(segments)).astype(np.int64)
+    counts = np.round(fractions * n_seg).astype(np.int64)
+    interior_indices = [i for i in range(n_pts) if 0 < int(counts[i]) < n_seg]
+    n_int = len(interior_indices)
 
     base = torch.full_like(x, float(baseline_value))
-    del_batch = torch.empty((n_pts, x.shape[0], seq_len), dtype=torch.float32)
-    ins_batch = torch.empty((n_pts, x.shape[0], seq_len), dtype=torch.float32)
-    rnd_del_batch = torch.empty((n_pts, x.shape[0], seq_len), dtype=torch.float32)
-    rnd_ins_batch = torch.empty((n_pts, x.shape[0], seq_len), dtype=torch.float32)
+    # Lote único: [x, base, del_int..., ins_int..., rnd_del(T, int)..., rnd_ins(T, int)...]
+    total_eval = 2 + 2 * n_int * (1 + eff_trials)
+    all_batch = torch.empty((total_eval, x.shape[0], seq_len), dtype=torch.float32)
+    all_batch[0] = x
+    all_batch[1] = base
 
-    for step_idx, k in enumerate(counts):
-        k_int = int(k)
+    cursor = 2
+    for step_idx in interior_indices:
+        k_int = int(counts[step_idx])
+        top_t = torch.from_numpy(
+            np.concatenate([segments[i] for i in ranked_order[:k_int]])
+        )
         del_sig = x.clone()
+        del_sig[:, top_t] = float(baseline_value)
+        all_batch[cursor] = del_sig
+        cursor += 1
+
+    for step_idx in interior_indices:
+        k_int = int(counts[step_idx])
+        top_t = torch.from_numpy(
+            np.concatenate([segments[i] for i in ranked_order[:k_int]])
+        )
         ins_sig = base.clone()
-        rnd_del_sig = x.clone()
-        rnd_ins_sig = base.clone()
+        ins_sig[:, top_t] = x[:, top_t]
+        all_batch[cursor] = ins_sig
+        cursor += 1
 
-        if k_int > 0:
-            top_indices = np.concatenate([segments[i] for i in ranked_order[:k_int]])
-            rnd_indices = np.concatenate([segments[i] for i in random_order[:k_int]])
-            top_t = torch.from_numpy(top_indices)
-            rnd_t = torch.from_numpy(rnd_indices)
-
-            del_sig[:, top_t] = float(baseline_value)
-            ins_sig[:, top_t] = x[:, top_t]
+    for rnd_order in random_orders:
+        for step_idx in interior_indices:
+            k_int = int(counts[step_idx])
+            rnd_t = torch.from_numpy(
+                np.concatenate([segments[i] for i in rnd_order[:k_int]])
+            )
+            rnd_del_sig = x.clone()
             rnd_del_sig[:, rnd_t] = float(baseline_value)
+            all_batch[cursor] = rnd_del_sig
+            cursor += 1
+
+    for rnd_order in random_orders:
+        for step_idx in interior_indices:
+            k_int = int(counts[step_idx])
+            rnd_t = torch.from_numpy(
+                np.concatenate([segments[i] for i in rnd_order[:k_int]])
+            )
+            rnd_ins_sig = base.clone()
             rnd_ins_sig[:, rnd_t] = x[:, rnd_t]
+            all_batch[cursor] = rnd_ins_sig
+            cursor += 1
 
-        del_batch[step_idx] = del_sig
-        ins_batch[step_idx] = ins_sig
-        rnd_del_batch[step_idx] = rnd_del_sig
-        rnd_ins_batch[step_idx] = rnd_ins_sig
-
-    all_batch = torch.cat([del_batch, ins_batch, rnd_del_batch, rnd_ins_batch], dim=0)
     all_probs = _batched_class_probs(explainer, all_batch, class_idx=class_idx)
-    del_probs = all_probs[:n_pts]
-    ins_probs = all_probs[n_pts : 2 * n_pts]
-    rnd_del_probs = all_probs[2 * n_pts : 3 * n_pts]
-    rnd_ins_probs = all_probs[3 * n_pts :]
+    p_orig = float(all_probs[0])
+    p_base = float(all_probs[1])
+
+    def _assemble_curve(interior_vals: np.ndarray, is_deletion: bool) -> np.ndarray:
+        curve = np.empty(n_pts, dtype=np.float32)
+        int_pos = 0
+        for i in range(n_pts):
+            k_int = int(counts[i])
+            if k_int == 0:
+                curve[i] = p_orig if is_deletion else p_base
+            elif k_int >= n_seg:
+                curve[i] = p_base if is_deletion else p_orig
+            else:
+                curve[i] = float(interior_vals[int_pos])
+                int_pos += 1
+        return curve
+
+    offset = 2
+    del_int = all_probs[offset : offset + n_int]
+    offset += n_int
+    ins_int = all_probs[offset : offset + n_int]
+    offset += n_int
+    rnd_del_int = all_probs[offset : offset + eff_trials * n_int].reshape(
+        eff_trials, n_int
+    )
+    offset += eff_trials * n_int
+    rnd_ins_int = all_probs[offset : offset + eff_trials * n_int].reshape(
+        eff_trials, n_int
+    )
+
+    del_probs = _assemble_curve(del_int, is_deletion=True)
+    ins_probs = _assemble_curve(ins_int, is_deletion=False)
+    rnd_del_probs = _assemble_curve(rnd_del_int.mean(axis=0), is_deletion=True)
+    rnd_ins_probs = _assemble_curve(rnd_ins_int.mean(axis=0), is_deletion=False)
 
     del_auc = float(np.trapezoid(del_probs, fractions))
     ins_auc = float(np.trapezoid(ins_probs, fractions))
@@ -285,6 +362,7 @@ def evaluate_lead_faithfulness(
     baseline_value: float = 0.0,
     seed: int = 42,
     apply_standardize: bool = False,
+    n_random_trials: int = 5,
 ) -> FaithfulnessResult:
     """Calcula curvas e AUCs de Deletion e Insertion progressiva das 12 derivações."""
     class_idx, _ = resolve_class_index(class_target, explainer.class_names)
@@ -299,43 +377,76 @@ def evaluate_lead_faithfulness(
         )
 
     ranked_leads = np.argsort(imp)[::-1]
+    eff_trials = max(1, int(n_random_trials))
     rng = np.random.default_rng(seed)
-    random_leads = rng.permutation(n_leads)
+    random_orders = [rng.permutation(n_leads) for _ in range(eff_trials)]
 
     n_pts = n_leads + 1
     fractions = np.linspace(0.0, 1.0, n_pts, dtype=np.float32)
+    n_int = max(0, n_leads - 1)
     base = torch.full_like(x, float(baseline_value))
 
-    del_batch = torch.empty((n_pts, n_leads, seq_len), dtype=torch.float32)
-    ins_batch = torch.empty((n_pts, n_leads, seq_len), dtype=torch.float32)
-    rnd_del_batch = torch.empty((n_pts, n_leads, seq_len), dtype=torch.float32)
-    rnd_ins_batch = torch.empty((n_pts, n_leads, seq_len), dtype=torch.float32)
+    total_eval = 2 + 2 * n_int * (1 + eff_trials)
+    all_batch = torch.empty((total_eval, n_leads, seq_len), dtype=torch.float32)
+    all_batch[0] = x
+    all_batch[1] = base
 
-    for k in range(n_pts):
+    cursor = 2
+    for k in range(1, n_leads):
+        top_l = ranked_leads[:k].tolist()
         del_sig = x.clone()
+        del_sig[top_l, :] = float(baseline_value)
+        all_batch[cursor] = del_sig
+        cursor += 1
+
+    for k in range(1, n_leads):
+        top_l = ranked_leads[:k].tolist()
         ins_sig = base.clone()
-        rnd_del_sig = x.clone()
-        rnd_ins_sig = base.clone()
+        ins_sig[top_l, :] = x[top_l, :]
+        all_batch[cursor] = ins_sig
+        cursor += 1
 
-        if k > 0:
-            top_l = ranked_leads[:k].tolist()
-            rnd_l = random_leads[:k].tolist()
-            del_sig[top_l, :] = float(baseline_value)
-            ins_sig[top_l, :] = x[top_l, :]
+    for rnd_leads in random_orders:
+        for k in range(1, n_leads):
+            rnd_l = rnd_leads[:k].tolist()
+            rnd_del_sig = x.clone()
             rnd_del_sig[rnd_l, :] = float(baseline_value)
+            all_batch[cursor] = rnd_del_sig
+            cursor += 1
+
+    for rnd_leads in random_orders:
+        for k in range(1, n_leads):
+            rnd_l = rnd_leads[:k].tolist()
+            rnd_ins_sig = base.clone()
             rnd_ins_sig[rnd_l, :] = x[rnd_l, :]
+            all_batch[cursor] = rnd_ins_sig
+            cursor += 1
 
-        del_batch[k] = del_sig
-        ins_batch[k] = ins_sig
-        rnd_del_batch[k] = rnd_del_sig
-        rnd_ins_batch[k] = rnd_ins_sig
-
-    all_batch = torch.cat([del_batch, ins_batch, rnd_del_batch, rnd_ins_batch], dim=0)
     all_probs = _batched_class_probs(explainer, all_batch, class_idx=class_idx)
-    del_probs = all_probs[:n_pts]
-    ins_probs = all_probs[n_pts : 2 * n_pts]
-    rnd_del_probs = all_probs[2 * n_pts : 3 * n_pts]
-    rnd_ins_probs = all_probs[3 * n_pts :]
+    p_orig = float(all_probs[0])
+    p_base = float(all_probs[1])
+
+    offset = 2
+    del_int = all_probs[offset : offset + n_int]
+    offset += n_int
+    ins_int = all_probs[offset : offset + n_int]
+    offset += n_int
+    rnd_del_int = all_probs[offset : offset + eff_trials * n_int].reshape(
+        eff_trials, n_int
+    )
+    offset += eff_trials * n_int
+    rnd_ins_int = all_probs[offset : offset + eff_trials * n_int].reshape(
+        eff_trials, n_int
+    )
+
+    del_probs = np.concatenate([[p_orig], del_int, [p_base]]).astype(np.float32)
+    ins_probs = np.concatenate([[p_base], ins_int, [p_orig]]).astype(np.float32)
+    rnd_del_probs = np.concatenate(
+        [[p_orig], rnd_del_int.mean(axis=0), [p_base]]
+    ).astype(np.float32)
+    rnd_ins_probs = np.concatenate(
+        [[p_base], rnd_ins_int.mean(axis=0), [p_orig]]
+    ).astype(np.float32)
 
     del_auc = float(np.trapezoid(del_probs, fractions))
     ins_auc = float(np.trapezoid(ins_probs, fractions))
@@ -551,6 +662,7 @@ def run_xai_benchmark(
     ig_steps: int = 32,
     n_segments: int = 50,
     n_eval_steps: int = 20,
+    n_random_trials: int = 5,
     seed: int = 42,
     prefer_confirmed: bool = True,
     processed_dir: Path | str | None = None,
@@ -572,32 +684,15 @@ def run_xai_benchmark(
 
     explainers: dict[str, ECGExplainer] = {}
     skipped_models: list[str] = []
-    known_aliases = {
-        "mlp",
-        "ecgmlp",
-        "resnet",
-        "resnet1d",
-        "ecgresnet1d",
-        "mamba",
-        "mamba1d",
-        "ecgmamba1d",
-        "hybrid",
-        "hybrid1d",
-        "ecghybrid",
-        "ecghybridresnetmamba",
-        "ecghybridresnetmambamlp",
-        "resnet_mamba_mlp",
-    }
     for model_ref in models:
         ckpt_path = resolve_checkpoint_path(model_ref)
         if not ckpt_path.exists():
             skipped_models.append(str(model_ref))
             continue
-        key = (
-            canonical_model_key(model_ref)
-            if str(model_ref).lower().strip() in known_aliases
-            else ckpt_path.stem
-        )
+        try:
+            key = canonical_model_key(str(model_ref))
+        except ValueError:
+            key = ckpt_path.stem
         explainers[key] = ECGExplainer.from_checkpoint(
             ckpt_path, device=resolved_device
         )
@@ -714,6 +809,7 @@ def run_xai_benchmark(
                             n_steps=n_eval_steps,
                             seed=seed + sample_idx,
                             apply_standardize=True,
+                            n_random_trials=n_random_trials,
                         )
                         b["temp_del_auc"].append(tf.deletion_auc)
                         b["temp_ins_auc"].append(tf.insertion_auc)
@@ -730,6 +826,7 @@ def run_xai_benchmark(
                             lead_importance=res.lead_importance,
                             seed=seed + sample_idx,
                             apply_standardize=True,
+                            n_random_trials=n_random_trials,
                         )
                         b["lead_del_auc"].append(lf.deletion_auc)
                         b["lead_ins_auc"].append(lf.insertion_auc)
@@ -923,6 +1020,7 @@ def run_xai_benchmark(
         "ig_steps": ig_steps,
         "n_segments": n_segments,
         "n_eval_steps": n_eval_steps,
+        "n_random_trials": n_random_trials,
         "elapsed_seconds": elapsed_total,
         "models_evaluated": [e.model_name for e in explainers.values()],
         "skipped_models": skipped_models,
