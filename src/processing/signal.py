@@ -30,10 +30,11 @@ para os modelos 1D (`ECGMLP`, `ECGResNet1D`, `ECGMamba1D`, `ECGHybridResNetMamba
      em todos os exames, neutralizando *Shortcut Learning* de origem hospitalar
      (Geirhos et al., 2020; Levkov et al., 2005).
 4. Validação Física Pós-Filtro (`15 mV` e Flatline `< 0,1 µV`) sem Clipping Pré-Filtro:
-   - Pela norma **IEC 60601-2-25**, a faixa fisiológica humana é ±5 mV (até ~6 mV em LVH
-     severa). Rejeitar amplitudes aberrantes (`> 15 mV`) **após** o passa-alta de `0,5 Hz`
-     evita ceifar ondas R verdadeiras que chegam somadas a offset DC de pele/eletrodo
-     e impede que artefatos violentos sejam mascarados por clipping artificial.
+   - Na eletrocardiografia de superfície, a faixa fisiológica típica é de ±5 mV (até
+     ~6 mV em LVH severa; Kligfield et al., 2007; Malmivuo & Plonsey, 1995; Clifford et
+     al., 2012). Rejeitar amplitudes aberrantes (`> 15 mV`) **após** o passa-alta de
+     `0,5 Hz` evita ceifar ondas R verdadeiras que chegam somadas a offset DC de
+     pele/eletrodo e impede que artefatos violentos sejam mascarados por clipping.
 5. Reamostragem Polifásica (`resample_poly`) e Leitor Binário WFDB 16:
    - `resample_poly` usa filtragem FIR anti-aliasing sem *Gibbs ringing* global da FFT
      e preserva rigorosamente a frequência cardíaca mesmo em gravações com duração != 10 s.
@@ -41,12 +42,13 @@ para os modelos 1D (`ECGMLP`, `ECGResNet1D`, `ECGMamba1D`, `ECGHybridResNetMamba
 
 Referências Bibliográficas:
   • Butterworth, S. (1930) — "On the Theory of Filter Amplifiers" (Experimental Wireless, 7, 536–541)
+  • Clifford, G. D. et al. (2012) — "Signal quality indices and data fusion for determining clinical acceptability of electrocardiograms" (Physiological Measurement, 33(9), 1419–1433)
   • Geirhos, R. et al. (2020) — "Shortcut Learning in Deep Neural Networks" (Nature Machine Intelligence, 2(11), 665–673)
   • Goldberger, A. L. et al. (2000) — "PhysioBank, PhysioToolkit, and PhysioNet" (Circulation, 101(23), e215–e220)
   • Gustafsson, F. (1996) — "Determining the initial states in forward-backward filtering" (IEEE Trans. Signal Processing, 44(4), 988–992)
-  • IEC 60601-2-25 (2011) — "Medical electrical equipment — Part 2-25: Particular requirements for basic safety and essential performance of electrocardiographs"
   • Kligfield, P. et al. (2007) — "Recommendations for the Standardization and Interpretation of the Electrocardiogram: Part I: The Electrocardiogram and Its Technology" (Circulation, 115(10), 1306–1324)
   • Levkov, C. et al. (2005) — "Subtraction of 50 Hz interference from the electrocardiogram" (BioMedical Engineering OnLine, 4, 29)
+  • Malmivuo, J. & Plonsey, R. (1995) — "Bioelectromagnetism" (Oxford University Press, bem.fi/book/)
 """
 
 from __future__ import annotations

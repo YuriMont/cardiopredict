@@ -30,7 +30,7 @@ Este documento explica os critérios de descarte e tolerância para garantir a i
 
 ## 3. Amplitudes Físicas Aberrantes (> 15 mV)
 
-- **Origem Fisiológica (Normas AHA / IEC 60601-2-25):**
+- **Origem Fisiológica (AHA/ACCF/HRS — Kligfield et al., 2007; Malmivuo & Plonsey, 1995; Clifford et al., 2012):**
 
   - A faixa diagnóstica humana máxima de voltagem do ECG é de -5 mV a +5 mV.
 

@@ -171,9 +171,10 @@ Para processar e exportar quase 800 mil exames de ECG em minutos (em vez de hora
 ## 11. Referências Bibliográficas
 
 1. **Butterworth, S. (1930).** *On the Theory of Filter Amplifiers.* Experimental Wireless & the Wireless Engineer, 7, pp. 536–541.
-2. **Geirhos, R., Jacobsen, J.-H., Michaelis, C., Zemel, R., Brendel, W., Bethge, M., & Wichmann, F. A. (2020).** *Shortcut Learning in Deep Neural Networks.* Nature Machine Intelligence, 2(11), pp. 665–673.
-3. **Goldberger, A. L., Amaral, L. A. N., Glass, L., Hausdorff, J. M., Ivanov, P. C., Mark, R. G., Mietus, J. E., Moody, G. B., Peng, C.-K., & Stanley, H. E. (2000).** *PhysioBank, PhysioToolkit, and PhysioNet: Components of a New Research Resource for Complex Physiologic Signals.* Circulation, 101(23), e215–e220.
-4. **Gustafsson, F. (1996).** *Determining the initial states in forward-backward filtering.* IEEE Transactions on Signal Processing, 44(4), pp. 988–992.
-5. **IEC 60601-2-25 (2011).** *Medical electrical equipment — Part 2-25: Particular requirements for the basic safety and essential performance of electrocardiographs.* International Electrotechnical Commission.
+2. **Clifford, G. D., Behar, J., Li, Q., & Rezek, I. (2012).** *Signal quality indices and data fusion for determining clinical acceptability of electrocardiograms.* Physiological Measurement, 33(9), pp. 1419–1433. DOI: `10.1088/0967-3334/33/9/1419`.
+3. **Geirhos, R., Jacobsen, J.-H., Michaelis, C., Zemel, R., Brendel, W., Bethge, M., & Wichmann, F. A. (2020).** *Shortcut Learning in Deep Neural Networks.* Nature Machine Intelligence, 2(11), pp. 665–673.
+4. **Goldberger, A. L., Amaral, L. A. N., Glass, L., Hausdorff, J. M., Ivanov, P. C., Mark, R. G., Mietus, J. E., Moody, G. B., Peng, C.-K., & Stanley, H. E. (2000).** *PhysioBank, PhysioToolkit, and PhysioNet: Components of a New Research Resource for Complex Physiologic Signals.* Circulation, 101(23), e215–e220.
+5. **Gustafsson, F. (1996).** *Determining the initial states in forward-backward filtering.* IEEE Transactions on Signal Processing, 44(4), pp. 988–992.
 6. **Kligfield, P., Gettes, L. S., Bailey, J. J., et al. (2007).** *Recommendations for the Standardization and Interpretation of the Electrocardiogram: Part I: The Electrocardiogram and Its Technology.* Circulation, 115(10), pp. 1306–1324. DOI: `10.1161/CIRCULATIONAHA.106.180200`.
 7. **Levkov, C., Mihov, G., Ivanov, R., Daskalov, I., Christov, I., & Dotsinsky, I. (2005).** *Subtraction of 50 Hz interference from the electrocardiogram.* BioMedical Engineering OnLine, 4, 29.
+8. **Malmivuo, J., & Plonsey, R. (1995).** *Bioelectromagnetism: Principles and Applications of Bioelectric and Biomagnetic Fields.* Oxford University Press (`https://www.bem.fi/book/`).

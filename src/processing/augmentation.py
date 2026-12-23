@@ -28,13 +28,16 @@ Base científica das transformações e escalas:
        sem cruzar os limiares absolutos de voltagem de `LVH` e `LVOLT`.
   3. **Ruído gaussiano limitado em banda (`noise_std = 0.015` mV = `15 µV` RMS, `<= 75 Hz`)**:
      - Kligfield et al. (2007) — AHA/ACCF/HRS Part I: The Electrocardiogram and
-       Its Technology (Circulation, 115(10), 1306–1324) e norma IEC 60601-2-25.
-     - Justificativa: a norma IEC 60601-2-25 limita o ruído interno de hardware a
-       `<= 30 µV` pico-a-pico (`~5 µV` RMS); somado ao ruído pele-eletrodo/EMG
-       residual, `15 µV` RMS permanece abaixo da onda P (`50–250 µV`). Um kernel
-       FIR passa-baixa (`LOWPASS_CUTOFF_HZ = 75 Hz`) normalizado em norma L2
-       garante RMS exato `noise_std` sem injetar energia fora da banda diagnóstica
-       filtrada em `processing.signal` (`75–250 Hz`).
+       Its Technology (Circulation, 115(10), 1306–1324); Malmivuo & Plonsey (1995)
+       — Bioelectromagnetism (Oxford University Press, bem.fi/book/); Clifford et al.
+       (2012) — Signal quality indices for ECG (Physiol. Meas., 33(9), 1419–1433).
+     - Justificativa: em registros clínicos de 12 derivações, o piso de ruído de
+       aquisição e interface pele-eletrodo/EMG residual situa-se na ordem de dezenas
+       de microvolts; `15 µV` RMS modela ruído plausível mantendo-se bem abaixo da
+       amplitude fisiológica da onda P (`50–250 µV`). Um kernel FIR passa-baixa
+       (`LOWPASS_CUTOFF_HZ = 75 Hz`) normalizado em norma L2 garante RMS exato
+       `noise_std` sem injetar energia fora da banda diagnóstica filtrada em
+       `processing.signal` (`75–250 Hz`).
   4. **Lead dropout conservador (`lead_dropout_prob = 0.10`, 1 derivação isolada)**:
      - Mehari & Strodthoff (2022) — channel/lead dropout para robustez a
        descolamento de eletrodo explorando a redundância espacial das 12 derivações.

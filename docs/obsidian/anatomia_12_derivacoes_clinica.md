@@ -60,12 +60,12 @@ Ao padronizar os canais de entrada da rede neural como uma matriz `(12, 5000)`, 
 
 ---
 
-## 4. Referências Bibliográficas (Livros de Cardiologia em Português)
+## 4. Referências Bibliográficas (Cardiologia e Diretrizes Abertas)
 
 * **Guyton, A. C.; Hall, J. E.** *Tratado de Fisiologia Médica.* Rio de Janeiro: Grupo GEN / Guanabara Koogan (Elsevier) — fundamentos da eletrofisiologia cardíaca, Lei de Einthoven e derivações bipolares/unipolares.
-* **Moffa, P. J.; Sanches, P. C. R.** *Eletrocardiograma Normal e Patológico.* São Paulo: Roca (InCor-HCFMUSP) — correlação anatômica das 12 derivações, paredes miocárdicas e territórios coronarianos.
-* **Goldberger, A. L.; Goldberger, Z. D.; Shvilkin, A.** *Eletrocardiografia Clínica de Goldberger: Uma Abordagem Simplificada.* Rio de Janeiro: Elsevier / Grupo GEN.
-* **Friedmann, A. A.; Grindler, J.; Oliveira, C. A. R.; Fonseca, A. J.** *Diagnóstico Diferencial no Eletrocardiograma.* Barueri: Editora Manole.
+* **Malmivuo, J.; Plonsey, R.** *Bioelectromagnetism: Principles and Applications of Bioelectric and Biomagnetic Fields.* New York: Oxford University Press, 1995 (acesso aberto oficial em `https://www.bem.fi/book/`) — biofísica das 12 derivações e projeções vetoriais cardíacas.
+* **Samesima, N.; God, E. G.; Kruse, J. C. L.; Leal, M. G.; Pinho, C.; França, F. F. A. C.; et al.** *Diretriz da Sociedade Brasileira de Cardiologia sobre a Análise e Emissão de Laudos Eletrocardiográficos – 2022.* *Arquivos Brasileiros de Cardiologia*, 119(4), pp. 638–680, 2022. DOI: `10.36660/abc.20220623` — interpretação sistemática do ECG, correlação anatômica das 12 derivações, paredes miocárdicas e diagnósticos diferenciais.
+* **Thygesen, K.; Alpert, J. S.; Jaffe, A. S.; et al.** *Fourth Universal Definition of Myocardial Infarction (2018).* *European Heart Journal*, 40(3), pp. 237–269, 2019 (DOI: `10.1093/eurheartj/ehy462`) / *Circulation*, 138(20), pp. e618–e651, 2018 (DOI: `10.1161/CIR.0000000000000617`) — derivações contíguas, territórios coronarianos e critérios diagnósticos de isquemia/infarto.
 * **Zipes, D. P.; Libby, P.; Bonow, R. O.; Mann, D. L.; Tomaselli, G. F. (Orgs.).** *Braunwald: Tratado de Doenças Cardiovasculares.* 11ª ed., 2 vols. Rio de Janeiro: Grupo GEN / Guanabara Koogan, 2022.
 
 > Para o catálogo completo (incluindo livros de Processamento Digital de Sinais, Aprendizado de Máquina e artigos primários), consulte [referencias_bibliograficas.md](referencias_bibliograficas.md).
